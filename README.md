@@ -1,10 +1,12 @@
 <div align="center">
 
+<img src="assets/brand/pane-logo.png" alt="Pane Logo" width="112" />
+
 # Pane
 
 **Ultra-lightweight native Windows 11 Smart Dock, Dynamic Island & Floating Desktop Widgets — written in 100% pure Rust.**
 
-*Zero Electron. Zero WebView2. Pure Direct3D 11 + Direct2D + DirectComposition + HLSL Liquid Glass.*
+*Zero Electron. Zero WebView2. Pure Direct3D 11 + Direct2D + DirectComposition.*
 
 [![Download Latest Release](https://img.shields.io/badge/Download-pane.exe%20(Windows%2011%20x64)-0A84FF?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/adiljeddiradja/Pane/releases/latest)
 
@@ -13,7 +15,19 @@
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+<br/>
+
+<img src="assets/preview/desktop-overview.jpg" alt="Pane Desktop Overview" width="100%" />
+
 </div>
+
+---
+
+## Preview
+
+| Dock & Dynamic Island Customizer | Rainmeter-Style Desktop Widgets |
+| :---: | :---: |
+| <img src="assets/preview/customizer-dock.jpg" alt="Customize Pane — Dock & Island" width="100%" /> | <img src="assets/preview/customizer-widgets.jpg" alt="Customize Pane — Desktop Widgets" width="100%" /> |
 
 ---
 
@@ -29,7 +43,7 @@
 
 ## Highlights
 
-- **Real-Time Liquid Glass Shader (`HLSL`)** — True GPU backdrop refraction and dual-pass frosted glass blur via DXGI Desktop Duplication + Direct3D 11 + DirectComposition with per-pixel alpha transparency.
+- **Per-Pixel Liquid Glass Rendering** — Pure Direct3D 11 + Direct2D 1.1 + DirectComposition transparency with zero grey DWM boxes and full visibility in screenshots & screen sharing.
 - **Native Smart Dock & Taskbar Replacement** — Uniform squircle glass app tiles, 64 FPS spring hover magnification, Pin / Unpin persistence, automatic **PWA detection & crisp 64×64 icon extraction** (Chrome / Brave / Edge), and optional full Windows taskbar replacement with automatic restore on exit.
 - **Live GPU Window Previews & 60 FPS Zoom Transitions** — Hover any running app icon to preview its live window via `DwmRegisterThumbnail` (with quick close), and click to smoothly zoom-open or zoom-minimize with zero flicker.
 - **Interactive Dynamic Island** — Compact top-center glass pill that expands on hover or media playback, featuring live SMTC controls, audio equalizer, and a drag-and-drop **Quick File Shelf**.
@@ -83,6 +97,18 @@ cd Pane
 cargo build --release
 .\target\release\pane.exe
 ```
+
+---
+
+## Meet Pani
+
+<div align="center">
+
+<img src="assets/brand/pane-mascot.png" alt="Pani — Pane Mascot" width="220" />
+
+**Pani** is Pane's frosted-glass desktop companion — lightweight, translucent, and always keeping your Windows 11 desktop tidy.
+
+</div>
 
 ---
 

@@ -1,5 +1,6 @@
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
@@ -70,7 +71,11 @@ impl TrayIcon {
                 uID: 1,
                 uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
                 uCallbackMessage: WM_TRAY_CALLBACK,
-                hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+                hIcon: GetModuleHandleW(None)
+                    .ok()
+                    .and_then(|h| LoadIconW(h, PCWSTR(1 as *const u16)).ok())
+                    .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
+                    .unwrap_or_default(),
                 ..Default::default()
             };
             let tip = "Pane — Native Windows 11 Smart Dock";
