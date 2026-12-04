@@ -502,28 +502,12 @@ impl AppRuntime {
 
         let dpi_f = scale * 96.0;
         let _ = self.dock_surface.resize(&self.gpu, px_w as u32, px_h as u32, dpi_f);
-        let dock_hidden = self.dock_click_through && self.state.animations.dock_slide.value >= 0.98;
-        if self.state.config.theme.uses_backdrop_shader()
-            && (self.backdrop.region_texture().is_none() || dock_hidden)
-        {
-            let screen_rc = RECT {
-                left: x,
-                top: y,
-                right: x + px_w,
-                bottom: y + px_h,
-            };
-            let _ = self.backdrop.capture_if_dirty(
-                &self.gpu.d3d_device,
-                &self.gpu.d3d_context,
-                screen_rc,
-                true,
-            );
-        }
+        // Use live per-pixel translucent glass (no stale frozen DXGI snapshot from startup)
         render_dock(
             &self.gpu,
             &self.dock_surface,
-            self.glass.as_ref(),
-            self.backdrop.region_texture(),
+            None,
+            None,
             &self.state,
             &self.engine,
             scale,
@@ -536,8 +520,8 @@ impl AppRuntime {
         render_dock(
             &self.gpu,
             &self.dock_surface,
-            self.glass.as_ref(),
-            self.backdrop.region_texture(),
+            None,
+            None,
             &self.state,
             &self.engine,
             scale,
