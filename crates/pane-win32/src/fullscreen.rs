@@ -2,8 +2,8 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GWL_STYLE, WS_CAPTION,
-    WS_THICKFRAME,
+    GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, IsZoomed, GWL_STYLE,
+    WS_CAPTION, WS_THICKFRAME,
 };
 
 /// Returns `true` ONLY for genuine fullscreen games or borderless fullscreen video players,
@@ -15,7 +15,7 @@ pub fn is_fullscreen_active_on_monitor(monitor_rect: RECT, own_hwnd: HWND) -> bo
             return false;
         }
 
-        // Exclude Desktop / Shell / LumaBar windows
+        // Exclude Desktop / Shell / Pane / Windows Snipping Tool overlay windows
         let mut class_buf = [0u16; 64];
         let len = GetClassNameW(fg, &mut class_buf);
         if len > 0 {
@@ -30,9 +30,20 @@ pub fn is_fullscreen_active_on_monitor(monitor_rect: RECT, own_hwnd: HWND) -> bo
                     | "PaneIsland"
                     | "PaneCustomizer"
                     | "PanePopover"
+                    | "PanePreview"
+                    | "PaneTransition"
+                    | "PaneDesktopLayer"
+                    | "ScreenClippingHost"
+                    | "XamlExplorerHostIslandWindow"
+                    | "Microsoft-Windows-SnipperToolbar"
             ) {
                 return false;
             }
+        }
+
+        // A maximized desktop window (including frameless Electron/IDE apps) is NEVER a fullscreen game
+        if IsZoomed(fg).as_bool() {
+            return false;
         }
 
         // Measure visible extended frame bounds (excluding invisible DWM shadow borders)
