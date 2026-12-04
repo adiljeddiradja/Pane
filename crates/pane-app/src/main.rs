@@ -65,14 +65,13 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongW,
     GetWindowRect, IsIconic, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity,
-    SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE,
-    WDA_EXCLUDEFROMCAPTURE, WINDOWPOS, WM_ACTIVATE, WM_CHAR, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_DROPFILES, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos,
+    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT,
+    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_CHAR, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -179,10 +178,6 @@ fn main() {
         return;
     };
     exclude_from_peek(dock_hwnd);
-    // Exclude dock from DXGI Desktop Duplication so Liquid Glass refracts ONLY what is behind it (0 feedback loop!)
-    unsafe {
-        let _ = SetWindowDisplayAffinity(dock_hwnd, WDA_EXCLUDEFROMCAPTURE);
-    }
 
     let isl_w = (ISLAND_WIN_W * dpi_scale) as i32;
     let isl_h = (ISLAND_WIN_H * dpi_scale) as i32;
@@ -412,6 +407,10 @@ fn main() {
         wm_taskbar_created,
     };
 
+    // Capture initial clean desktop backdrop BEFORE showing the dock so it is visible in screenshots/share-screen with 0 feedback loop
+    runtime.relayout_and_render();
+    runtime.render_island_window();
+    runtime.render_desktop_window();
     unsafe {
         let _ = ShowWindow(dock_hwnd, SW_SHOWNOACTIVATE);
         if runtime.state.config.island_enabled {
@@ -419,9 +418,6 @@ fn main() {
         }
         let _ = SetTimer(dock_hwnd, TIMER_IDLE_POLL, 120, None);
     }
-    runtime.relayout_and_render();
-    runtime.render_island_window();
-    runtime.render_desktop_window();
 
     APP.with(|cell| {
         *cell.borrow_mut() = Some(runtime);
@@ -506,7 +502,10 @@ impl AppRuntime {
 
         let dpi_f = scale * 96.0;
         let _ = self.dock_surface.resize(&self.gpu, px_w as u32, px_h as u32, dpi_f);
-        if self.state.config.theme.uses_backdrop_shader() {
+        let dock_hidden = self.dock_click_through && self.state.animations.dock_slide.value >= 0.98;
+        if self.state.config.theme.uses_backdrop_shader()
+            && (self.backdrop.region_texture().is_none() || dock_hidden)
+        {
             let screen_rc = RECT {
                 left: x,
                 top: y,
