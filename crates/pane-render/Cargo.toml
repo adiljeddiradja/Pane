@@ -1,0 +1,9 @@
+[package]
+name = "pane-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pane-core.workspace = true
+windows.workspace = true
+windows-core.workspace = true

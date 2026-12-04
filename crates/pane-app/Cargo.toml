@@ -1,0 +1,18 @@
+[package]
+name = "pane-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "pane"
+path = "src/main.rs"
+
+[dependencies]
+pane-core.workspace = true
+pane-win32.workspace = true
+pane-render.workspace = true
+pane-widgets.workspace = true
+pane-ui.workspace = true
+chrono.workspace = true
+windows.workspace = true
+windows-core.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "pane-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pane-core.workspace = true
+pane-render.workspace = true
+pane-widgets.workspace = true
+pane-win32.workspace = true
+chrono.workspace = true
+windows.workspace = true
