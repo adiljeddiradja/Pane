@@ -1,32 +1,148 @@
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE,
     REG_SZ,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
 
 use crate::to_wide_null;
 
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const TASK_NAME: &str = "PaneAutoStart";
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const APPROVED_KEY: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
 const VALUE_NAME: PCWSTR = w!("Pane");
 
-/// Registers or removes `Pane` in BOTH `HKCU\...\Run` (with `StartupApproved` enabled)
-/// AND `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Pane.lnk` so Windows
-/// reliably launches Pane after every reboot/sign-in.
+/// Registers or removes `Pane` auto-start using BOTH:
+/// 1. A battery-safe Windows Task Scheduler `ONLOGON` task (`PaneAutoStart`, 3s logon delay)
+///    — immune to Windows 11 Explorer startup throttling & works on laptop battery.
+/// 2. `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Pane` (with `StartupApproved` enabled)
+///    so it also appears cleanly in Task Manager → Startup apps.
 pub fn set_launch_at_startup(enabled: bool) -> bool {
+    // Clean up any legacy Startup folder .lnk to avoid double-launch races
+    if let Some(lnk) = startup_shortcut_path() {
+        let _ = std::fs::remove_file(lnk);
+    }
+    let task_ok = set_scheduled_task(enabled);
     let reg_ok = set_registry_run(enabled);
-    let lnk_ok = set_startup_folder_shortcut(enabled);
-    reg_ok || lnk_ok
+    task_ok || reg_ok
+}
+
+fn set_scheduled_task(enabled: bool) -> bool {
+    if !enabled {
+        return Command::new("schtasks.exe")
+            .args(["/Delete", "/TN", TASK_NAME, "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    }
+
+    let Some(exe) = current_exe_path() else {
+        return false;
+    };
+    let exe_str = escape_xml(&exe.to_string_lossy());
+    let work_dir = exe
+        .parent()
+        .map(|p| escape_xml(&p.to_string_lossy()))
+        .unwrap_or_default();
+
+    let user_id = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+        (Ok(dom), Ok(usr)) if !dom.is_empty() && !usr.is_empty() => format!("{dom}\\{usr}"),
+        (_, Ok(usr)) => usr,
+        _ => String::new(),
+    };
+    let user_id_xml = escape_xml(&user_id);
+
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Automatically launches Pane Smart Dock &amp; Desktop Widgets at Windows logon.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user_id_xml}</UserId>
+      <Delay>PT3S</Delay>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user_id_xml}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe_str}</Command>
+      <Arguments>--startup</Arguments>
+      <WorkingDirectory>{work_dir}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>"#
+    );
+
+    // Write UTF-16LE with BOM to temp file for schtasks /XML
+    let xml_path = std::env::temp_dir().join("pane_autostart_task.xml");
+    let mut bytes: Vec<u8> = Vec::with_capacity(xml.len() * 2 + 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    if std::fs::write(&xml_path, &bytes).is_err() {
+        return false;
+    }
+
+    let ok = Command::new("schtasks.exe")
+        .args([
+            "/Create",
+            "/F",
+            "/TN",
+            TASK_NAME,
+            "/XML",
+            &xml_path.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let _ = std::fs::remove_file(&xml_path);
+    ok
+}
+
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn set_registry_run(enabled: bool) -> bool {
@@ -81,7 +197,6 @@ unsafe fn ensure_startup_approved_enabled() {
     )
     .is_ok()
     {
-        // 12-byte StartupApproved structure: byte 0 = 0x02 means Enabled
         let enabled_bytes: [u8; 12] = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         let _ = RegSetValueExW(hkey, VALUE_NAME, 0, REG_BINARY, Some(&enabled_bytes));
         let _ = RegCloseKey(hkey);
@@ -101,49 +216,10 @@ fn startup_shortcut_path() -> Option<PathBuf> {
     )
 }
 
-fn set_startup_folder_shortcut(enabled: bool) -> bool {
-    let Some(lnk_path) = startup_shortcut_path() else {
-        return false;
-    };
-    if !enabled {
-        let _ = std::fs::remove_file(&lnk_path);
-        return true;
-    }
-    let Some(exe) = current_exe_path() else {
-        return false;
-    };
-    if let Some(parent) = lnk_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let Ok(link): Result<IShellLinkW, _> =
-            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
-        else {
-            return false;
-        };
-        let exe_w = to_wide_null(&exe.to_string_lossy());
-        let args_w = to_wide_null("--startup");
-        let desc_w = to_wide_null("Pane — Native Windows 11 Smart Dock");
-        let _ = link.SetPath(PCWSTR(exe_w.as_ptr()));
-        let _ = link.SetArguments(PCWSTR(args_w.as_ptr()));
-        let _ = link.SetDescription(PCWSTR(desc_w.as_ptr()));
-        if let Some(dir) = exe.parent() {
-            let dir_w = to_wide_null(&dir.to_string_lossy());
-            let _ = link.SetWorkingDirectory(PCWSTR(dir_w.as_ptr()));
-        }
-        let Ok(persist): Result<IPersistFile, _> = link.cast() else {
-            return false;
-        };
-        let lnk_w = to_wide_null(&lnk_path.to_string_lossy());
-        persist.Save(PCWSTR(lnk_w.as_ptr()), true).is_ok()
-    }
-}
-
-/// Waits up to 12 seconds for Explorer's desktop shell (`Shell_TrayWnd`) and DWM to initialize
+/// Waits up to 15 seconds for Explorer's desktop shell (`Shell_TrayWnd`) and DWM to initialize
 /// during early Windows logon before Pane creates DirectComposition / D3D11 surfaces.
 pub fn wait_for_desktop_shell_ready() {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         let ready = unsafe {
             FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
@@ -151,8 +227,7 @@ pub fn wait_for_desktop_shell_ready() {
                 .unwrap_or(false)
         };
         if ready {
-            // Give DWM & GPU driver a short settle moment after Explorer appears
-            std::thread::sleep(Duration::from_millis(800));
+            std::thread::sleep(Duration::from_millis(1000));
             return;
         }
         std::thread::sleep(Duration::from_millis(300));
@@ -160,8 +235,13 @@ pub fn wait_for_desktop_shell_ready() {
 }
 
 pub fn is_launch_at_startup_enabled() -> bool {
-    let lnk_exists = startup_shortcut_path().map(|p| p.exists()).unwrap_or(false);
-    if lnk_exists {
+    let task_exists = Command::new("schtasks.exe")
+        .args(["/Query", "/TN", TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if task_exists {
         return true;
     }
     unsafe {

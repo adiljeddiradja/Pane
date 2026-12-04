@@ -146,7 +146,13 @@ fn main() {
         }
     }
 
-    if std::env::args().any(|a| a == "--startup") {
+    let is_startup = std::env::args().any(|a| a == "--startup");
+    if is_startup {
+        let _ = std::fs::create_dir_all(AppConfig::data_dir());
+        let _ = std::fs::write(
+            AppConfig::data_dir().join("startup.log"),
+            format!("[{}] Pane --startup launched, waiting for shell...\n", Local::now().format("%Y-%m-%d %H:%M:%S")),
+        );
         wait_for_desktop_shell_ready();
     }
 
