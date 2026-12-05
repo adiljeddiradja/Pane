@@ -10,6 +10,7 @@ pub mod hotkey;
 pub mod http;
 pub mod icon;
 pub mod monitor;
+pub mod pet_sound;
 pub mod pet_sprite;
 pub mod screen_time;
 pub mod startmenu;

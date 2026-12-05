@@ -57,6 +57,8 @@ pub const PET_CMD_SIZE_NORMAL: u32 = 4011;
 pub const PET_CMD_SIZE_LARGE: u32 = 4012;
 pub const PET_CMD_SLEEP: u32 = 4020;
 pub const PET_CMD_ANCHOR: u32 = 4021;
+pub const PET_CMD_AUTOWALK: u32 = 4022;
+pub const PET_CMD_MUTE: u32 = 4023;
 pub const PET_CMD_HIDE: u32 = 4030;
 pub const PET_DROP_SHELF: u32 = 4101;
 pub const PET_DROP_TRASH: u32 = 4102;
@@ -195,6 +197,8 @@ impl TrayIcon {
         size_idx: u8,
         sleeping: bool,
         anchored: bool,
+        auto_walk: bool,
+        muted: bool,
     ) -> u32 {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
@@ -204,6 +208,7 @@ impl TrayIcon {
             let _ = AppendMenuW(menu, chk(habitat_idx == 0), PET_CMD_HAB_DOCK as usize, w!("Habitat: Dock Perch"));
             let _ = AppendMenuW(menu, chk(habitat_idx == 1), PET_CMD_HAB_ISLAND as usize, w!("Habitat: Dynamic Island Perch"));
             let _ = AppendMenuW(menu, chk(habitat_idx == 2), PET_CMD_HAB_FREE as usize, w!("Habitat: Free Roam / Desktop"));
+            let _ = AppendMenuW(menu, chk(auto_walk), PET_CMD_AUTOWALK as usize, w!("Free Roam: Auto-Walk / Roam Freely"));
             let _ = AppendMenuW(menu, chk(anchored), PET_CMD_ANCHOR as usize, w!("Free Roam: Sit on Active Window Title Bar"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, chk(size_idx == 0), PET_CMD_SIZE_MINI as usize, w!("Size: Mini 48px"));
@@ -211,6 +216,7 @@ impl TrayIcon {
             let _ = AppendMenuW(menu, chk(size_idx == 2), PET_CMD_SIZE_LARGE as usize, w!("Size: Large 84px"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, chk(sleeping), PET_CMD_SLEEP as usize, w!("Sleep / Quiet Mode"));
+            let _ = AppendMenuW(menu, chk(muted), PET_CMD_MUTE as usize, w!("Mute Pet Sound"));
             let _ = AppendMenuW(menu, MF_STRING, PET_CMD_HIDE as usize, w!("Hide Pani"));
 
             let mut pt = POINT::default();

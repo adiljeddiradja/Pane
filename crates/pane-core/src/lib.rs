@@ -21,8 +21,8 @@ pub use layout::{
     MAG_HEADROOM_DIP,
 };
 pub use pet::{
-    Particle, ParticleKind, PetAnim, PetConfig, PetHabitat, PetPose, PetSize, PetSprite,
-    PetStepInput,
+    CatBehavior, Particle, ParticleKind, PetAnim, PetConfig, PetHabitat, PetPose, PetSize,
+    PetSoundTrigger, PetSprite, PetStepInput,
 };
 pub use state::{
     AppEntry, AudioDevice, BtDevice, DailyWeather, DirtyFlags, DockState, DragPayload, DragState,

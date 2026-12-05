@@ -79,6 +79,12 @@ pub struct PetConfig {
     /// Free-roam: stick on top of the active window's title bar.
     #[serde(default)]
     pub anchor_active_window: bool,
+    /// Free-roam: autonomous cat walking AI (IdleSit -> Stretching -> Walking -> LookingAround).
+    #[serde(default = "default_true")]
+    pub auto_walk: bool,
+    /// Mute synthesized Meow / Purr audio feedback.
+    #[serde(default)]
+    pub mute_sound: bool,
 }
 
 fn default_habitat() -> PetHabitat {
@@ -99,6 +105,8 @@ impl Default for PetConfig {
             free_x: -1.0,
             free_y: -1.0,
             anchor_active_window: false,
+            auto_walk: true,
+            mute_sound: false,
         }
     }
 }
@@ -113,6 +121,7 @@ pub struct PetSprite {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParticleKind {
     Note,
+    DoubleNote,
     Heart,
     Star,
     Zzz,
@@ -131,18 +140,36 @@ pub struct Particle {
     pub size: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatBehavior {
+    IdleSit,
+    Stretching,
+    Walking,
+    LookingAround,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PetSoundTrigger {
+    None,
+    Meow,
+    Purr,
+}
+
 /// Per-tick inputs for the procedural animation.
 #[derive(Debug, Clone, Copy)]
 pub struct PetStepInput {
     pub dt: f32,
     pub habitat: PetHabitat,
+    pub auto_walk: bool,
     pub sleep: bool,
     pub music: bool,
     pub hover_head: bool,
     pub hover_body: bool,
+    /// Cursor local X (DIP) while hovering head, used to detect back-and-forth petting gesture.
+    pub head_cursor_x: Option<f32>,
     pub dragging: bool,
     pub file_hover: bool,
-    /// Walking range for DockPerch (screen px, feet centre).
+    /// Walking range (screen px, feet centre) for DockPerch or FreeRoam.
     pub walk_min_x: f32,
     pub walk_max_x: f32,
     /// Sprite size in DIP and window size in DIP (for particle origin).
@@ -152,15 +179,20 @@ pub struct PetStepInput {
     pub drag_vx: f32,
 }
 
-/// Procedural spring & skeletal-lite pet animation state (no sprite sheet).
+/// Procedural spring, cat-AI & skeletal-lite pet animation state (zero sprite sheets).
 pub struct PetAnim {
     pub t: f32,
     pub x: f32,
     pub y: f32,
     pub target_x: f32,
+    pub behavior: CatBehavior,
+    behavior_timer: f32,
+    look_phase: f32,
     pub walking: bool,
-    pub hop_phase: f32,
+    pub gait_phase: f32,
+    pub gait_blend: f32,
     pub facing: f32,
+    pub facing_smooth: f32,
     pub tilt: f32,
     tilt_vel: f32,
     pub swing: f32,
@@ -171,7 +203,21 @@ pub struct PetAnim {
     squash_vel: f32,
     pub glow: f32,
     glow_vel: f32,
-    walk_wait: f32,
+    // Natural blink
+    blink_timer: f32,
+    blink_progress: f32,
+    // Stretching progress (0..1)
+    stretch_blend: f32,
+    // Headpat petting gesture detection (>0.4s horizontal rub)
+    last_head_x: Option<f32>,
+    rub_accum_px: f32,
+    rub_time: f32,
+    rub_decay: f32,
+    meow_played_for_pet: bool,
+    purr_cooldown: f32,
+    pub headpat_joy: f32,
+    // Music vibe smooth blend (0..1)
+    pub music_vibe: f32,
     spawn_timer: f32,
     pub particles: Vec<Particle>,
     rng: u32,
@@ -186,6 +232,16 @@ pub struct PetPose {
     pub glow: f32,
     pub eye_glow: f32,
     pub opacity: f32,
+    pub facing_smooth: f32,
+    pub gait_phase: f32,
+    pub gait_blend: f32,
+    pub tail_angle: f32,
+    pub blink: f32,
+    pub stretch: f32,
+    pub headpat_joy: f32,
+    pub music_vibe: f32,
+    pub beat_pulse: f32,
+    pub sound: PetSoundTrigger,
 }
 
 fn spring(value: &mut f32, vel: &mut f32, target: f32, k: f32, c: f32, dt: f32) {
@@ -199,6 +255,11 @@ fn spring(value: &mut f32, vel: &mut f32, target: f32, k: f32, c: f32, dt: f32) 
     }
 }
 
+fn lerp_exp(cur: f32, target: f32, speed: f32, dt: f32) -> f32 {
+    let k = 1.0 - (-speed * dt).exp();
+    cur + (target - cur) * k
+}
+
 impl PetAnim {
     pub fn new() -> Self {
         Self {
@@ -206,9 +267,14 @@ impl PetAnim {
             x: 0.0,
             y: 0.0,
             target_x: 0.0,
+            behavior: CatBehavior::IdleSit,
+            behavior_timer: 2.0,
+            look_phase: 0.0,
             walking: false,
-            hop_phase: 0.0,
+            gait_phase: 0.0,
+            gait_blend: 0.0,
             facing: 1.0,
+            facing_smooth: 1.0,
             tilt: 0.0,
             tilt_vel: 0.0,
             swing: 0.0,
@@ -219,9 +285,19 @@ impl PetAnim {
             squash_vel: 0.0,
             glow: 0.0,
             glow_vel: 0.0,
-            walk_wait: 1.2,
+            blink_timer: 2.8,
+            blink_progress: 0.0,
+            stretch_blend: 0.0,
+            last_head_x: None,
+            rub_accum_px: 0.0,
+            rub_time: 0.0,
+            rub_decay: 0.0,
+            meow_played_for_pet: false,
+            purr_cooldown: 0.0,
+            headpat_joy: 0.0,
+            music_vibe: 0.0,
             spawn_timer: 0.0,
-            particles: Vec::with_capacity(16),
+            particles: Vec::with_capacity(18),
             rng: 0x9E37_79B9,
         }
     }
@@ -236,19 +312,19 @@ impl PetAnim {
     }
 
     fn spawn(&mut self, kind: ParticleKind, origin_x: f32, origin_y: f32, spread: f32) {
-        if self.particles.len() >= 14 {
+        if self.particles.len() >= 16 {
             self.particles.remove(0);
         }
         let rx = self.rand() - 0.5;
         let ry = self.rand();
         let life = match kind {
-            ParticleKind::Note => 1.9,
-            ParticleKind::Heart => 1.25,
-            ParticleKind::Star => 0.9,
+            ParticleKind::Note | ParticleKind::DoubleNote => 1.9,
+            ParticleKind::Heart => 1.35,
+            ParticleKind::Star => 0.95,
             ParticleKind::Zzz => 2.4,
         };
         let size = match kind {
-            ParticleKind::Note => 13.0 + ry * 4.0,
+            ParticleKind::Note | ParticleKind::DoubleNote => 13.0 + ry * 4.0,
             ParticleKind::Heart => 11.0 + ry * 4.0,
             ParticleKind::Star => 6.0 + ry * 3.0,
             ParticleKind::Zzz => 11.0 + ry * 3.0,
@@ -257,7 +333,7 @@ impl PetAnim {
             kind,
             x: origin_x + rx * spread,
             y: origin_y,
-            vx: rx * 26.0,
+            vx: rx * 28.0,
             vy: -(20.0 + ry * 18.0),
             life,
             max_life: life,
@@ -268,19 +344,22 @@ impl PetAnim {
 
     /// Kicks a small excited reaction (click / poke).
     pub fn poke(&mut self, input_win_dip: f32, sprite_dip: f32) {
-        self.squash_vel -= 5.0;
-        self.scale_extra_vel += 2.2;
+        self.squash_vel -= 5.2;
+        self.scale_extra_vel += 2.3;
         for _ in 0..4 {
             let ox = input_win_dip * 0.5;
             let oy = input_win_dip - sprite_dip * 0.9;
-            self.spawn(ParticleKind::Star, ox, oy, sprite_dip * 0.5);
+            self.spawn(ParticleKind::Star, ox, oy, sprite_dip * 0.55);
         }
     }
 
     pub fn is_animating(&self, input: &PetStepInput) -> bool {
         self.walking
+            || self.behavior != CatBehavior::IdleSit
             || input.music
+            || self.music_vibe > 0.01
             || input.hover_body
+            || self.headpat_joy > 0.01
             || input.dragging
             || input.file_hover
             || !self.particles.is_empty()
@@ -289,52 +368,201 @@ impl PetAnim {
             || self.squash.abs() > 0.004
             || self.glow > 0.02
             || self.tilt.abs() > 0.2
-            || self.walk_wait < 0.0
+            || self.gait_blend > 0.01
     }
 
-    /// Advances the animation and returns the pose to draw.
+    /// Advances the cat AI, gesture detection, procedural spring physics, and returns the pose.
     pub fn step(&mut self, input: &PetStepInput) -> PetPose {
         let dt = input.dt.clamp(0.0, 0.05);
         self.t += dt;
         let t = self.t;
+        let mut sound = PetSoundTrigger::None;
 
-        // ---- Walk / hop on the dock roof ----
-        let mut walk_dir = 0.0f32;
-        if input.habitat == PetHabitat::DockPerch && !input.sleep && !input.dragging {
-            if self.x < input.walk_min_x || self.x > input.walk_max_x {
-                self.target_x = self.target_x.clamp(input.walk_min_x, input.walk_max_x);
-            }
-            if self.walking {
-                let dx = self.target_x - self.x;
-                if dx.abs() < 3.0 {
-                    self.walking = false;
-                    self.walk_wait = 2.5 + self.rand() * 4.5;
-                } else {
-                    walk_dir = dx.signum();
-                    self.x += walk_dir * 40.0 * dt;
-                    self.facing = if walk_dir < 0.0 { -1.0 } else { 1.0 };
-                    self.hop_phase += dt * std::f32::consts::TAU * 2.3;
-                }
-            } else {
-                self.walk_wait -= dt;
-                if self.walk_wait <= 0.0 && !input.hover_body && !input.music {
-                    let span = (input.walk_max_x - input.walk_min_x).max(1.0);
-                    self.target_x = input.walk_min_x + self.rand() * span;
-                    self.walking = (self.target_x - self.x).abs() > 12.0;
-                    if !self.walking {
-                        self.walk_wait = 1.5;
+        // ---- 1. Headpat / petting gesture detection (>0.4s horizontal rub) ----
+        self.purr_cooldown = (self.purr_cooldown - dt).max(0.0);
+        if input.hover_head && !input.dragging && !input.sleep {
+            if let Some(cx) = input.head_cursor_x {
+                if let Some(prev_x) = self.last_head_x {
+                    let dx = (cx - prev_x).abs();
+                    if dx > 0.35 && dx < 45.0 {
+                        self.rub_accum_px += dx;
+                        self.rub_decay = 0.32;
                     }
                 }
+                self.last_head_x = Some(cx);
+            }
+            if self.rub_decay > 0.0 {
+                self.rub_decay = (self.rub_decay - dt).max(0.0);
+                self.rub_time += dt;
+                if self.rub_time >= 0.12 && !self.meow_played_for_pet {
+                    self.meow_played_for_pet = true;
+                    sound = PetSoundTrigger::Meow;
+                }
+                if self.rub_time >= 0.40 && self.purr_cooldown <= 0.0 {
+                    sound = PetSoundTrigger::Purr;
+                    self.purr_cooldown = 1.15;
+                }
+            } else {
+                self.rub_time = (self.rub_time - dt * 1.4).max(0.0);
+            }
+        } else {
+            self.last_head_x = None;
+            self.rub_accum_px = 0.0;
+            self.rub_time = (self.rub_time - dt * 2.2).max(0.0);
+            self.rub_decay = 0.0;
+            if self.rub_time <= 0.02 {
+                self.meow_played_for_pet = false;
+            }
+        }
+
+        let is_petted = !input.sleep && !input.dragging && (self.rub_time >= 0.40 || (input.hover_head && self.rub_accum_px > 18.0));
+        let joy_target = if is_petted {
+            1.0
+        } else if input.hover_head && !input.sleep && !input.dragging {
+            0.35
+        } else {
+            0.0
+        };
+        self.headpat_joy = lerp_exp(self.headpat_joy, joy_target, 8.5, dt);
+
+        // ---- 2. Music Vibe smooth transition ----
+        let music_active = input.music && !input.sleep && !input.dragging;
+        self.music_vibe = lerp_exp(self.music_vibe, if music_active { 1.0 } else { 0.0 }, 5.5, dt);
+
+        // ---- 3. Autonomous Cat State Machine (IdleSit -> Stretching -> Walking -> LookingAround) ----
+        let can_roam = !input.sleep
+            && !input.dragging
+            && !input.hover_body
+            && !music_active
+            && (input.habitat == PetHabitat::DockPerch
+                || (input.habitat == PetHabitat::FreeRoam && input.auto_walk));
+
+        let mut walk_dir = 0.0f32;
+        if can_roam {
+            let span = (input.walk_max_x - input.walk_min_x).max(0.0);
+            if span > 30.0 {
+                if self.x < input.walk_min_x || self.x > input.walk_max_x {
+                    self.target_x = self.target_x.clamp(input.walk_min_x, input.walk_max_x);
+                }
+                match self.behavior {
+                    CatBehavior::IdleSit => {
+                        self.walking = false;
+                        self.behavior_timer -= dt;
+                        if self.behavior_timer <= 0.0 {
+                            // Choose next stroll target
+                            let mut cand = input.walk_min_x + self.rand() * span;
+                            if (cand - self.x).abs() < 36.0 {
+                                cand = if self.x < (input.walk_min_x + input.walk_max_x) * 0.5 {
+                                    (self.x + 80.0 + self.rand() * 140.0).min(input.walk_max_x)
+                                } else {
+                                    (self.x - 80.0 - self.rand() * 140.0).max(input.walk_min_x)
+                                };
+                            }
+                            self.target_x = cand;
+                            if (self.target_x - self.x).abs() > 18.0 {
+                                self.facing = if self.target_x < self.x { -1.0 } else { 1.0 };
+                                // 70% chance to do a cute cat stretch before walking!
+                                if self.rand() < 0.70 {
+                                    self.behavior = CatBehavior::Stretching;
+                                    self.behavior_timer = 0.85;
+                                } else {
+                                    self.behavior = CatBehavior::Walking;
+                                    self.walking = true;
+                                }
+                            } else {
+                                self.behavior_timer = 1.8;
+                            }
+                        }
+                    }
+                    CatBehavior::Stretching => {
+                        self.walking = false;
+                        self.behavior_timer -= dt;
+                        if self.behavior_timer <= 0.0 {
+                            self.behavior = CatBehavior::Walking;
+                            self.walking = true;
+                        }
+                    }
+                    CatBehavior::Walking => {
+                        let dx = self.target_x - self.x;
+                        if dx.abs() < 3.5 {
+                            self.walking = false;
+                            self.behavior = CatBehavior::LookingAround;
+                            self.behavior_timer = 1.4 + self.rand() * 1.1;
+                            self.look_phase = 0.0;
+                        } else {
+                            self.walking = true;
+                            walk_dir = dx.signum();
+                            let speed = if input.habitat == PetHabitat::FreeRoam {
+                                46.0
+                            } else {
+                                40.0
+                            };
+                            self.x += walk_dir * speed * dt;
+                            self.facing = if walk_dir < 0.0 { -1.0 } else { 1.0 };
+                            // Diagonal cat paw gait cycle (~1.85 cycles/sec)
+                            self.gait_phase = (self.gait_phase + dt * std::f32::consts::TAU * 1.85)
+                                % std::f32::consts::TAU;
+                        }
+                    }
+                    CatBehavior::LookingAround => {
+                        self.walking = false;
+                        self.look_phase += dt;
+                        self.behavior_timer -= dt;
+                        // Glance left then right naturally
+                        if self.look_phase > 0.55 && self.look_phase < 0.65 {
+                            self.facing = -self.facing;
+                        }
+                        if self.behavior_timer <= 0.0 {
+                            self.behavior = CatBehavior::IdleSit;
+                            self.behavior_timer = 2.4 + self.rand() * 3.6;
+                        }
+                    }
+                }
+            } else {
+                self.walking = false;
+                self.behavior = CatBehavior::IdleSit;
             }
         } else {
             self.walking = false;
+            if self.behavior != CatBehavior::IdleSit {
+                self.behavior = CatBehavior::IdleSit;
+                self.behavior_timer = 1.6;
+            }
         }
 
-        // ---- Elastic tilt (spring) ----
-        let tilt_target = if self.walking { walk_dir * 11.0 } else { 0.0 };
+        // Smooth horizontal flip transition (-1.0 <-> +1.0)
+        self.facing_smooth = lerp_exp(self.facing_smooth, self.facing, 11.0, dt);
+        // Smooth paw gait blend & stretch blend
+        self.gait_blend = lerp_exp(self.gait_blend, if self.walking { 1.0 } else { 0.0 }, 10.0, dt);
+        let stretch_target = if self.behavior == CatBehavior::Stretching { 1.0 } else { 0.0 };
+        self.stretch_blend = lerp_exp(self.stretch_blend, stretch_target, 8.0, dt);
+
+        // ---- 4. Natural Idle Blinking ----
+        self.blink_timer -= dt;
+        if self.blink_timer <= 0.0 && !input.sleep && self.headpat_joy < 0.3 && self.music_vibe < 0.3 {
+            self.blink_progress = 1.0;
+            self.blink_timer = 2.6 + self.rand() * 3.2;
+        }
+        let blink = if self.blink_progress > 0.0 {
+            self.blink_progress = (self.blink_progress - dt * 6.5).max(0.0);
+            (self.blink_progress * std::f32::consts::PI).sin()
+        } else {
+            0.0
+        };
+
+        // ---- 5. Elastic tilt, drag swing, scale, squash, glow ----
+        let tilt_target = if self.walking {
+            walk_dir * 6.5 + (self.gait_phase).sin() * 2.5
+        } else if self.music_vibe > 0.2 {
+            // 120 BPM rhythmic head sway
+            (t * std::f32::consts::TAU * 1.0).sin() * 6.0 * self.music_vibe
+        } else if self.headpat_joy > 0.3 {
+            (t * 5.0).sin() * 3.5 * self.headpat_joy
+        } else {
+            0.0
+        };
         spring(&mut self.tilt, &mut self.tilt_vel, tilt_target, 140.0, 10.0, dt);
 
-        // ---- Drag pendulum swing ----
         let swing_target = if input.dragging {
             (-input.drag_vx * 0.035).clamp(-24.0, 24.0)
         } else {
@@ -342,7 +570,6 @@ impl PetAnim {
         };
         spring(&mut self.swing, &mut self.swing_vel, swing_target, 70.0, 4.2, dt);
 
-        // ---- Scale (drag / file hover / poke) ----
         let scale_target = if input.file_hover {
             1.28
         } else if input.dragging {
@@ -352,21 +579,27 @@ impl PetAnim {
         };
         spring(&mut self.scale_extra, &mut self.scale_extra_vel, scale_target, 190.0, 13.0, dt);
 
-        // ---- Squash (headpat / poke) ----
-        let squash_target = if input.hover_head { 0.07 } else { 0.0 };
+        let squash_target = if self.headpat_joy > 0.4 {
+            0.095
+        } else if input.hover_head {
+            0.055
+        } else {
+            0.0
+        };
         spring(&mut self.squash, &mut self.squash_vel, squash_target, 220.0, 12.0, dt);
 
-        // ---- Glow ----
         let glow_target = if input.file_hover {
             1.0
-        } else if input.hover_body || input.music {
-            0.45
+        } else if self.headpat_joy > 0.3 || self.music_vibe > 0.3 {
+            0.65
+        } else if input.hover_body {
+            0.40
         } else {
             0.0
         };
         spring(&mut self.glow, &mut self.glow_vel, glow_target, 120.0, 14.0, dt);
 
-        // ---- Particles ----
+        // ---- 6. Particles ----
         let ox = input.win_dip * 0.5;
         let head_y = input.win_dip - input.sprite_dip * 0.95;
         self.spawn_timer -= dt;
@@ -374,15 +607,16 @@ impl PetAnim {
             if input.sleep {
                 self.spawn(ParticleKind::Zzz, ox + input.sprite_dip * 0.25, head_y + 6.0, 6.0);
                 self.spawn_timer = 1.6;
-            } else if input.hover_head {
-                let k = if self.rand() > 0.35 { ParticleKind::Heart } else { ParticleKind::Star };
-                self.spawn(k, ox, head_y, input.sprite_dip * 0.5);
-                self.spawn_timer = 0.14;
-            } else if input.music {
-                self.spawn(ParticleKind::Note, ox + input.sprite_dip * 0.35, head_y + 10.0, input.sprite_dip * 0.5);
-                self.spawn_timer = 0.46;
+            } else if self.headpat_joy > 0.35 || input.hover_head {
+                let k = if self.rand() > 0.32 { ParticleKind::Heart } else { ParticleKind::Star };
+                self.spawn(k, ox, head_y, input.sprite_dip * 0.55);
+                self.spawn_timer = if self.headpat_joy > 0.6 { 0.11 } else { 0.18 };
+            } else if music_active {
+                let k = if self.rand() > 0.45 { ParticleKind::Note } else { ParticleKind::DoubleNote };
+                self.spawn(k, ox + input.sprite_dip * 0.32, head_y + 8.0, input.sprite_dip * 0.58);
+                self.spawn_timer = 0.38;
             } else {
-                self.spawn_timer = 0.3;
+                self.spawn_timer = 0.28;
             }
         }
         for p in &mut self.particles {
@@ -390,55 +624,99 @@ impl PetAnim {
             p.x += p.vx * dt;
             p.y += p.vy * dt;
             p.vx *= 1.0 - 0.6 * dt;
-            if p.kind == ParticleKind::Note || p.kind == ParticleKind::Zzz {
-                p.x += (t * 3.1 + p.rot * 6.0).sin() * 8.0 * dt;
+            if matches!(p.kind, ParticleKind::Note | ParticleKind::DoubleNote | ParticleKind::Zzz) {
+                p.x += (t * 3.1 + p.rot * 6.0).sin() * 9.0 * dt;
             }
         }
         self.particles.retain(|p| p.life > 0.0);
 
-        // ---- Pose ----
+        // ---- 7. Final Pose (breathing, stretching, diagonal-gait vertical bob, 120 BPM vibe) ----
         let mut bob = 0.0f32;
         let mut sx;
         let mut sy;
+        // 120 BPM = 2 beats/sec -> sin(2 * PI * 2 * t)
+        let beat_wave = (t * std::f32::consts::TAU * 2.0).sin();
+        let beat_pulse = (0.5 + 0.5 * beat_wave).powf(2.0);
+
         if input.sleep {
             let b = 0.5 + 0.5 * (t * 0.9).sin();
-            sx = 1.0 + 0.012 * b;
-            sy = 1.0 - 0.01 * b;
+            sx = 1.0 + 0.014 * b;
+            sy = 1.0 - 0.012 * b;
         } else {
-            // idle float + breathing (1.00 → 1.03)
             let breath = 0.5 + 0.5 * (t * 2.0).sin();
-            let breath_scale = 1.0 + 0.03 * breath;
-            bob = (t * 1.6).sin() * 2.2;
+            let breath_scale = 1.0 + 0.028 * breath;
+            bob = (t * 1.6).sin() * 1.8;
             sx = breath_scale;
             sy = breath_scale;
 
-            if self.walking {
-                let hop = self.hop_phase.sin().abs();
-                bob = -hop * 7.5;
-                sy *= 1.0 + 0.06 * (1.0 - hop);
-                sx *= 1.0 - 0.04 * (1.0 - hop);
-            } else if input.music {
-                let beat = (t * 5.2).sin().abs();
-                bob = -beat * 4.5;
-                sy *= 1.0 - 0.05 * (1.0 - beat);
-                sx *= 1.0 + 0.04 * (1.0 - beat);
+            // Cat stretching before walking: elongate horizontally + dip slightly
+            if self.stretch_blend > 0.01 {
+                let st = (self.stretch_blend * std::f32::consts::PI * 0.5).sin();
+                sx *= 1.0 + 0.16 * st;
+                sy *= 1.0 - 0.11 * st;
+                bob += 2.2 * st;
+            }
+
+            // Walking vertical body bobbing sin(2 * phase) synced to diagonal paw gait
+            if self.gait_blend > 0.01 {
+                let walk_bob = -(self.gait_phase * 2.0).sin().abs() * 4.2 - 1.2;
+                bob = bob * (1.0 - self.gait_blend) + walk_bob * self.gait_blend;
+                sy *= 1.0 + 0.035 * (self.gait_phase * 2.0).cos() * self.gait_blend;
+                sx *= 1.0 - 0.025 * (self.gait_phase * 2.0).cos() * self.gait_blend;
+            }
+
+            // Music Vibe: 120 BPM rhythmic head-bobbing
+            if self.music_vibe > 0.01 {
+                let music_bob = -beat_pulse * 4.8;
+                bob = bob * (1.0 - self.music_vibe) + music_bob * self.music_vibe;
+                sy *= 1.0 - 0.055 * (1.0 - beat_pulse) * self.music_vibe;
+                sx *= 1.0 + 0.045 * (1.0 - beat_pulse) * self.music_vibe;
             }
         }
         sx *= self.scale_extra * (1.0 + self.squash);
         sy *= self.scale_extra * (1.0 - self.squash);
 
+        // Curved tail sway: lively when walking/happy/vibing, gentle wave when sitting
+        let tail_freq = if self.walking {
+            5.8
+        } else if self.headpat_joy > 0.3 || self.music_vibe > 0.3 {
+            4.8
+        } else if input.sleep {
+            0.8
+        } else {
+            2.1
+        };
+        let tail_amp = if input.sleep { 0.25 } else { 1.0 };
+        let tail_angle = (t * tail_freq).sin() * tail_amp;
+
         let eye_pulse = 0.5 + 0.5 * (t * 3.2).sin();
-        let eye_glow = if input.sleep { 0.0 } else { 0.55 + 0.45 * eye_pulse + self.glow * 0.4 };
-        let body_glow = (0.28 + 0.22 * (0.5 + 0.5 * (t * 1.9).sin())) * if input.sleep { 0.4 } else { 1.0 } + self.glow * 0.9;
+        let eye_glow = if input.sleep {
+            0.0
+        } else {
+            0.55 + 0.45 * eye_pulse + self.glow * 0.4
+        };
+        let body_glow = (0.28 + 0.22 * (0.5 + 0.5 * (t * 1.9).sin()))
+            * if input.sleep { 0.4 } else { 1.0 }
+            + self.glow * 0.9;
 
         PetPose {
             bob_y: bob,
             scale_x: sx,
             scale_y: sy,
             tilt_deg: self.tilt + self.swing,
-            glow: body_glow.min(1.4),
+            glow: body_glow.min(1.45),
             eye_glow,
             opacity: if input.sleep { 0.72 } else { 1.0 },
+            facing_smooth: self.facing_smooth,
+            gait_phase: self.gait_phase,
+            gait_blend: self.gait_blend,
+            tail_angle,
+            blink,
+            stretch: self.stretch_blend,
+            headpat_joy: self.headpat_joy,
+            music_vibe: self.music_vibe,
+            beat_pulse,
+            sound,
         }
     }
 }

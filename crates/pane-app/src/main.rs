@@ -7,8 +7,9 @@ use chrono::{Datelike, Local, Timelike};
 use pane_core::{
     AppConfig, CalendarEvent, ClockStyle, DesktopWidgetKind, DesktopWidgetStyle,
     DesktopWidgetsConfig, DockEdge, DockLayout, DockSize, DockState, DockTheme, DragPayload,
-    DragState, FullscreenBehavior, HitTarget, PetAnim, PetHabitat, PetSize, PetSprite,
-    PetStepInput, PinnedApp, PopoverKind, TaskbarMode, ThemeTokens, WidgetPlacement, WidgetScale,
+    DragState, FullscreenBehavior, HitTarget, PetAnim, PetHabitat, PetSize, PetSoundTrigger,
+    PetSprite, PetStepInput, PinnedApp, PopoverKind, TaskbarMode, ThemeTokens, WidgetPlacement,
+    WidgetScale,
 };
 use pane_render::{DCompSurface, GlassPipeline, GpuDevice};
 use pane_ui::customizer_renderer::{
@@ -39,6 +40,7 @@ use pane_win32::hotkey::{HotkeyManager, HOTKEY_ID_OPEN_PICKER, HOTKEY_ID_TOGGLE_
 use pane_win32::monitor::{
     dpi_for_window, enable_per_monitor_dpi_v2, primary_monitor, MonitorMetrics,
 };
+use pane_win32::pet_sound::{play_meow, play_purr};
 use pane_win32::pet_sprite::load_pet_sprite;
 use pane_win32::startmenu::{
     launch_path, lock_workstation, move_to_recycle_bin, power_action, reveal_in_explorer,
@@ -54,9 +56,9 @@ use pane_win32::tray::{
     CMD_TOGGLE_ZEN, CMD_WIDGETS, DW_CMD_CLK_ANALOG, DW_CMD_CLK_SPLIT, DW_CMD_CLK_STACKED,
     DW_CMD_HIDE, DW_CMD_LOCK, DW_CMD_SCALE_LG, DW_CMD_SCALE_MD, DW_CMD_SCALE_SM, DW_CMD_SETTINGS,
     DW_CMD_SNAP, DW_CMD_STYLE_DARK, DW_CMD_STYLE_LIGHT, DW_CMD_STYLE_TYPO, PET_CMD_ANCHOR,
-    PET_CMD_HAB_DOCK, PET_CMD_HAB_FREE, PET_CMD_HAB_ISLAND, PET_CMD_HIDE, PET_CMD_SIZE_LARGE,
-    PET_CMD_SIZE_MINI, PET_CMD_SIZE_NORMAL, PET_CMD_SLEEP, PET_DROP_SHELF, PET_DROP_TRASH,
-    WM_TRAY_CALLBACK,
+    PET_CMD_AUTOWALK, PET_CMD_HAB_DOCK, PET_CMD_HAB_FREE, PET_CMD_HAB_ISLAND, PET_CMD_HIDE,
+    PET_CMD_MUTE, PET_CMD_SIZE_LARGE, PET_CMD_SIZE_MINI, PET_CMD_SIZE_NORMAL, PET_CMD_SLEEP,
+    PET_DROP_SHELF, PET_DROP_TRASH, WM_TRAY_CALLBACK,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -126,6 +128,7 @@ struct AppRuntime {
     pet_mouse_tracked: bool,
     pet_hover_head: bool,
     pet_hover_body: bool,
+    pet_head_cursor_x: Option<f32>,
     pet_dragging: bool,
     pet_drag_start: (f32, f32),
     pet_drag_moved: bool,
@@ -457,6 +460,7 @@ fn main() {
         pet_mouse_tracked: false,
         pet_hover_head: false,
         pet_hover_body: false,
+        pet_head_cursor_x: None,
         pet_dragging: false,
         pet_drag_start: (0.0, 0.0),
         pet_drag_moved: false,
@@ -779,10 +783,20 @@ impl AppRuntime {
                                     && (r.bottom - r.top) > 120
                                     && r.top > self.monitor.rect.top + 8
                                 {
-                                    self.pet_anim.x = (r.right as f32 - 140.0 * scale).clamp(
-                                        self.monitor.rect.left as f32 + 40.0,
-                                        self.monitor.rect.right as f32 - 40.0,
-                                    );
+                                    let win_min = (r.left as f32 + 44.0 * scale)
+                                        .max(self.monitor.rect.left as f32 + 40.0);
+                                    let win_max = (r.right as f32 - 140.0 * scale)
+                                        .min(self.monitor.rect.right as f32 - 40.0)
+                                        .max(win_min + 4.0);
+                                    walk_min_x = win_min;
+                                    walk_max_x = win_max;
+                                    if !self.state.config.pet.auto_walk
+                                        || self.pet_anim.x < win_min - 12.0
+                                        || self.pet_anim.x > win_max + 12.0
+                                    {
+                                        self.pet_anim.x = win_max;
+                                        self.pet_anim.target_x = self.pet_anim.x;
+                                    }
                                     self.pet_anim.y = r.top as f32 + 2.0 * scale;
                                     anchored = true;
                                 }
@@ -795,12 +809,23 @@ impl AppRuntime {
                             self.state.config.pet.free_x =
                                 self.monitor.rect.right as f32 - 120.0 * scale;
                             self.state.config.pet.free_y =
-                                self.monitor.rect.bottom as f32 - 110.0 * scale;
+                                self.monitor.rect.bottom as f32 - 96.0 * scale;
                         }
-                        self.pet_anim.x = self.state.config.pet.free_x.clamp(
-                            self.monitor.rect.left as f32 + 24.0,
-                            self.monitor.rect.right as f32 - 24.0,
-                        );
+                        walk_min_x = self.monitor.rect.left as f32 + 56.0 * scale;
+                        walk_max_x = (self.monitor.rect.right as f32 - 56.0 * scale)
+                            .max(walk_min_x + 4.0);
+                        if !self.state.config.pet.auto_walk {
+                            self.pet_anim.x = self.state.config.pet.free_x.clamp(
+                                self.monitor.rect.left as f32 + 24.0,
+                                self.monitor.rect.right as f32 - 24.0,
+                            );
+                        } else if self.pet_anim.x < walk_min_x - 20.0
+                            || self.pet_anim.x > walk_max_x + 20.0
+                        {
+                            self.pet_anim.x =
+                                self.state.config.pet.free_x.clamp(walk_min_x, walk_max_x);
+                            self.pet_anim.target_x = self.pet_anim.x;
+                        }
                         self.pet_anim.y = self.state.config.pet.free_y.clamp(
                             self.monitor.rect.top as f32 + sprite_dip * scale,
                             self.monitor.rect.bottom as f32 - 8.0,
@@ -833,10 +858,16 @@ impl AppRuntime {
         let input = PetStepInput {
             dt,
             habitat: self.state.config.pet.habitat,
+            auto_walk: self.state.config.pet.auto_walk,
             sleep: self.state.config.pet.sleep,
             music: self.state.media.playing,
             hover_head: self.pet_hover_head,
             hover_body: self.pet_hover_body,
+            head_cursor_x: if self.pet_hover_head {
+                self.pet_head_cursor_x
+            } else {
+                None
+            },
             dragging: self.pet_dragging,
             file_hover: self.pet_file_hover,
             walk_min_x,
@@ -848,8 +879,22 @@ impl AppRuntime {
         self.pet_drag_vx *= 0.80;
 
         let pose = self.pet_anim.step(&input);
+        if !self.state.config.pet.mute_sound {
+            match pose.sound {
+                PetSoundTrigger::Meow => play_meow(),
+                PetSoundTrigger::Purr => play_purr(),
+                PetSoundTrigger::None => {}
+            }
+        }
+        if self.state.config.pet.habitat == PetHabitat::FreeRoam
+            && self.state.config.pet.auto_walk
+            && !self.state.config.pet.anchor_active_window
+            && !self.pet_dragging
+        {
+            self.state.config.pet.free_x = self.pet_anim.x;
+        }
         let wx = (self.pet_anim.x - win_px as f32 * 0.5).round() as i32;
-        let wy = (self.pet_anim.y - (win_dip - 4.0) * scale).round() as i32;
+        let wy = (self.pet_anim.y - (win_dip - 7.0) * scale).round() as i32;
         unsafe {
             let _ = SetWindowPos(
                 self.pet_hwnd,
@@ -890,8 +935,16 @@ impl AppRuntime {
             }
             PET_CMD_HAB_FREE => {
                 self.state.config.pet.habitat = PetHabitat::FreeRoam;
+                self.state.config.pet.auto_walk = true;
                 self.state.config.pet.free_x = self.pet_anim.x;
                 self.state.config.pet.free_y = self.pet_anim.y;
+                self.pet_anim.walking = false;
+            }
+            PET_CMD_AUTOWALK => {
+                self.state.config.pet.auto_walk = !self.state.config.pet.auto_walk;
+                if self.state.config.pet.auto_walk {
+                    self.state.config.pet.habitat = PetHabitat::FreeRoam;
+                }
                 self.pet_anim.walking = false;
             }
             PET_CMD_ANCHOR => {
@@ -905,6 +958,7 @@ impl AppRuntime {
             PET_CMD_SIZE_NORMAL => self.state.config.pet.size = PetSize::Normal,
             PET_CMD_SIZE_LARGE => self.state.config.pet.size = PetSize::Large,
             PET_CMD_SLEEP => self.state.config.pet.sleep = !self.state.config.pet.sleep,
+            PET_CMD_MUTE => self.state.config.pet.mute_sound = !self.state.config.pet.mute_sound,
             PET_CMD_HIDE => self.state.config.pet.enabled = false,
             _ => return,
         }
@@ -3371,10 +3425,17 @@ unsafe extern "system" fn pet_wnd_proc(
                 PetSize::Normal => 1u8,
                 PetSize::Large => 2u8,
             };
-            Some((hab, sz, rt.state.config.pet.sleep, rt.state.config.pet.anchor_active_window))
+            Some((
+                hab,
+                sz,
+                rt.state.config.pet.sleep,
+                rt.state.config.pet.anchor_active_window,
+                rt.state.config.pet.auto_walk,
+                rt.state.config.pet.mute_sound,
+            ))
         });
-        if let Some((hab, sz, sleep, anchored)) = menu_info {
-            let cmd = TrayIcon::show_pet_menu(hwnd, hab, sz, sleep, anchored);
+        if let Some((hab, sz, sleep, anchored, auto_walk, muted)) = menu_info {
+            let cmd = TrayIcon::show_pet_menu(hwnd, hab, sz, sleep, anchored, auto_walk, muted);
             if cmd != 0 {
                 APP.with(|cell| {
                     if let Ok(mut opt) = cell.try_borrow_mut() {
@@ -3504,7 +3565,8 @@ unsafe extern "system" fn pet_wnd_proc(
                 let px = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
                 rt.pet_hover_body = sr.contains(px, py);
-                rt.pet_hover_head = rt.pet_hover_body && py <= sr.y + sr.h * 0.48;
+                rt.pet_hover_head = rt.pet_hover_body && py <= sr.y + sr.h * 0.52;
+                rt.pet_head_cursor_x = if rt.pet_hover_head { Some(px) } else { None };
 
                 if rt.pet_dragging {
                     let mut pt = POINT::default();
@@ -3532,6 +3594,7 @@ unsafe extern "system" fn pet_wnd_proc(
                 rt.pet_mouse_tracked = false;
                 rt.pet_hover_body = false;
                 rt.pet_hover_head = false;
+                rt.pet_head_cursor_x = None;
                 handled = true;
             }
             WM_LBUTTONDOWN => {
@@ -3562,6 +3625,9 @@ unsafe extern "system" fn pet_wnd_proc(
                         }
                     } else {
                         rt.pet_anim.poke(pet_window_dip(sprite_dip), sprite_dip);
+                        if !rt.state.config.pet.mute_sound && !rt.state.config.pet.sleep {
+                            play_meow();
+                        }
                     }
                     rt.ensure_anim_timer(true);
                 }
