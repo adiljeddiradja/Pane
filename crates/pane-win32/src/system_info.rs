@@ -1,3 +1,5 @@
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 use std::time::Instant;
 
 use pane_core::SystemSnapshot;
@@ -7,9 +9,12 @@ use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, SetMonitorBrightness, PHYSICAL_MONITOR,
 };
-use windows::Win32::Foundation::{FILETIME, HWND};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, GetDiskFreeSpaceExW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_EXISTING,
+};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
@@ -220,55 +225,202 @@ fn read_network_bytes() -> (u64, u64) {
     }
 }
 
-fn read_monitor_brightness() -> Option<u8> {
-    let mon = primary_monitor();
+#[repr(C)]
+struct DisplayBrightness {
+    display_policy: u8,
+    ac_brightness: u8,
+    dc_brightness: u8,
+}
+
+const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x0023_0498;
+const IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS: u32 = 0x0023_049C;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+extern "system" {
+    fn DeviceIoControl(
+        hdevice: HANDLE,
+        dwiocontrolcode: u32,
+        lpinbuffer: *const core::ffi::c_void,
+        ninbuffersize: u32,
+        lpoutbuffer: *mut core::ffi::c_void,
+        noutbuffersize: u32,
+        lpbytesreturned: *mut u32,
+        lpoverlapped: *mut core::ffi::c_void,
+    ) -> i32;
+}
+
+fn read_lcd_brightness() -> Option<u8> {
     unsafe {
-        let mut count = 0u32;
-        if GetNumberOfPhysicalMonitorsFromHMONITOR(mon.handle, &mut count).is_err() || count == 0 {
-            return None;
-        }
-        let mut phys = vec![PHYSICAL_MONITOR::default(); count as usize];
-        if GetPhysicalMonitorsFromHMONITOR(mon.handle, &mut phys).is_err() {
-            return None;
-        }
-        let mut min_b = 0u32;
-        let mut cur_b = 0u32;
-        let mut max_b = 100u32;
-        let ok = GetMonitorBrightness(phys[0].hPhysicalMonitor, &mut min_b, &mut cur_b, &mut max_b)
-            != 0;
-        let _ = DestroyPhysicalMonitors(&phys);
-        if ok && max_b > min_b {
-            Some((((cur_b - min_b) * 100) / (max_b - min_b)).min(100) as u8)
+        let h = CreateFileW(
+            w!("\\\\.\\LCD"),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            HANDLE::default(),
+        )
+        .ok()?;
+        let mut db = DisplayBrightness {
+            display_policy: 0,
+            ac_brightness: 0,
+            dc_brightness: 0,
+        };
+        let mut ret = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS,
+            std::ptr::null(),
+            0,
+            &mut db as *mut _ as *mut _,
+            std::mem::size_of::<DisplayBrightness>() as u32,
+            &mut ret,
+            std::ptr::null_mut(),
+        ) != 0;
+        let _ = CloseHandle(h);
+        if ok {
+            let val = if db.display_policy == 2 {
+                db.dc_brightness
+            } else {
+                db.ac_brightness
+            };
+            Some(val.min(100))
         } else {
             None
         }
     }
 }
 
-fn write_monitor_brightness(percent: u8) -> bool {
+fn write_lcd_brightness(percent: u8) -> bool {
+    unsafe {
+        let Ok(h) = CreateFileW(
+            w!("\\\\.\\LCD"),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            HANDLE::default(),
+        ) else {
+            return false;
+        };
+        let db = DisplayBrightness {
+            display_policy: 3, // apply to both AC and DC
+            ac_brightness: percent.min(100),
+            dc_brightness: percent.min(100),
+        };
+        let mut ret = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS,
+            &db as *const _ as *const _,
+            std::mem::size_of::<DisplayBrightness>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut ret,
+            std::ptr::null_mut(),
+        ) != 0;
+        let _ = CloseHandle(h);
+        ok
+    }
+}
+
+fn read_wmi_brightness() -> Option<u8> {
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness | Select-Object -First 1).CurrentBrightness",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    s.trim().parse::<u8>().ok().map(|v| v.min(100))
+}
+
+fn write_wmi_brightness(percent: u8) -> bool {
+    let pct = percent.min(100);
+    let script = format!(
+        "(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1).WmiSetBrightness(0, {pct})"
+    );
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn read_monitor_brightness() -> Option<u8> {
+    // 1. Instant internal laptop LCD driver
+    if let Some(v) = read_lcd_brightness() {
+        return Some(v);
+    }
+    // 2. External monitor DDC/CI
     let mon = primary_monitor();
     unsafe {
         let mut count = 0u32;
-        if GetNumberOfPhysicalMonitorsFromHMONITOR(mon.handle, &mut count).is_err() || count == 0 {
-            return false;
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(mon.handle, &mut count).is_ok() && count > 0 {
+            let mut phys = vec![PHYSICAL_MONITOR::default(); count as usize];
+            if GetPhysicalMonitorsFromHMONITOR(mon.handle, &mut phys).is_ok() {
+                let mut min_b = 0u32;
+                let mut cur_b = 0u32;
+                let mut max_b = 100u32;
+                let ok = GetMonitorBrightness(
+                    phys[0].hPhysicalMonitor,
+                    &mut min_b,
+                    &mut cur_b,
+                    &mut max_b,
+                ) != 0;
+                let _ = DestroyPhysicalMonitors(&phys);
+                if ok && max_b > min_b {
+                    return Some((((cur_b - min_b) * 100) / (max_b - min_b)).min(100) as u8);
+                }
+            }
         }
-        let mut phys = vec![PHYSICAL_MONITOR::default(); count as usize];
-        if GetPhysicalMonitorsFromHMONITOR(mon.handle, &mut phys).is_err() {
-            return false;
-        }
-        let mut min_b = 0u32;
-        let mut cur_b = 0u32;
-        let mut max_b = 100u32;
-        let mut ok = false;
-        if GetMonitorBrightness(phys[0].hPhysicalMonitor, &mut min_b, &mut cur_b, &mut max_b) != 0
-            && max_b >= min_b
-        {
-            let target = min_b + ((max_b - min_b) * percent as u32) / 100;
-            ok = SetMonitorBrightness(phys[0].hPhysicalMonitor, target) != 0;
-        }
-        let _ = DestroyPhysicalMonitors(&phys);
-        ok
     }
+    // 3. Universal Windows 10/11 laptop WMI fallback
+    read_wmi_brightness()
+}
+
+fn write_monitor_brightness(percent: u8) -> bool {
+    // 1. Instant internal laptop LCD driver (<1ms)
+    if write_lcd_brightness(percent) {
+        return true;
+    }
+    // 2. External monitor DDC/CI
+    let mon = primary_monitor();
+    unsafe {
+        let mut count = 0u32;
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(mon.handle, &mut count).is_ok() && count > 0 {
+            let mut phys = vec![PHYSICAL_MONITOR::default(); count as usize];
+            if GetPhysicalMonitorsFromHMONITOR(mon.handle, &mut phys).is_ok() {
+                let mut min_b = 0u32;
+                let mut cur_b = 0u32;
+                let mut max_b = 100u32;
+                let mut ok = false;
+                if GetMonitorBrightness(
+                    phys[0].hPhysicalMonitor,
+                    &mut min_b,
+                    &mut cur_b,
+                    &mut max_b,
+                ) != 0
+                    && max_b >= min_b
+                {
+                    let target = min_b + ((max_b - min_b) * percent as u32) / 100;
+                    ok = SetMonitorBrightness(phys[0].hPhysicalMonitor, target) != 0;
+                }
+                let _ = DestroyPhysicalMonitors(&phys);
+                if ok {
+                    return true;
+                }
+            }
+        }
+    }
+    // 3. Universal Windows 10/11 laptop WMI fallback (works without admin!)
+    write_wmi_brightness(percent)
 }
 
 pub fn open_ms_settings(uri: &str) {

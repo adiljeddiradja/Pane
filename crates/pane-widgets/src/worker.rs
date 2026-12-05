@@ -126,7 +126,12 @@ impl WorkerHandle {
                             let _ = update_tx.send(BackgroundUpdate::Media(audio.poll_snapshot()));
                         }
                         Ok(WorkerCommand::SetBrightness(p)) => {
-                            telemetry.set_brightness(p);
+                            // Coalesce queued slider drags so we always apply the latest brightness immediately
+                            let mut latest = p;
+                            while let Ok(WorkerCommand::SetBrightness(next_p)) = cmd_rx.try_recv() {
+                                latest = next_p;
+                            }
+                            telemetry.set_brightness(latest);
                             let _ = update_tx.send(BackgroundUpdate::System(telemetry.poll()));
                         }
                         Ok(WorkerCommand::ToggleWifi) => {
