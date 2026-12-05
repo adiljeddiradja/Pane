@@ -1302,7 +1302,7 @@ pub fn popover_hit_test(state: &DockState, kind: &PopoverKind, px: f32, py: f32)
                 return PopoverHit::CpOpenWifi;
             }
             if RectF::new(12.0, 90.0, 66.0, 66.0).contains(px, py) {
-                return PopoverHit::BtToggleRadio;
+                return PopoverHit::CpOpenBluetooth;
             }
             if RectF::new(100.0, 90.0, 66.0, 66.0).contains(px, py) {
                 return PopoverHit::CpOpenWifi;
