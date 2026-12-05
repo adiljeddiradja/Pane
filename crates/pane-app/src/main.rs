@@ -90,6 +90,7 @@ struct AppRuntime {
     customizer_surface: Option<DCompSurface>,
     popover_hwnd: HWND,
     popover_surface: Option<DCompSurface>,
+    popover_slider_drag: Option<u8>, // 0 = brightness, 1 = volume
     preview_hwnd: HWND,
     preview_surface: Option<DCompSurface>,
     preview_thumb: Option<DwmThumbnail>,
@@ -380,6 +381,7 @@ fn main() {
         customizer_surface: None,
         popover_hwnd,
         popover_surface: None,
+        popover_slider_drag: None,
         preview_hwnd,
         preview_surface: None,
         preview_thumb: None,
@@ -924,14 +926,21 @@ impl AppRuntime {
             PopoverKind::AudioOutput => {
                 let _ = self.worker.cmd_tx.send(WorkerCommand::ListAudioDevices);
             }
+            PopoverKind::ControlPanel => {
+                self.state.power_armed = None;
+                if self.state.wifi_networks.is_empty() {
+                    let _ = self.worker.cmd_tx.send(WorkerCommand::ScanWifi);
+                }
+            }
             _ => {}
         }
 
         let (pw_dip, ph_dip) = popover_size(&kind);
         self.state.active_popover = Some(kind);
         self.state.calendar_input_active = false;
+        self.popover_slider_drag = None;
         self.state.animations.dock_slide.set_target(0.0);
-        self.state.animations.popover_in.snap(0.0);
+        self.state.animations.popover_in.snap(0.78);
         self.state.animations.popover_in.set_target(1.0);
         self.state.animations.wake();
         self.ensure_anim_timer(true);
@@ -972,6 +981,7 @@ impl AppRuntime {
         self.state.active_popover = None;
         self.state.calendar_input_active = false;
         self.state.power_armed = None;
+        self.popover_slider_drag = None;
         unsafe {
             let _ = ShowWindow(self.popover_hwnd, SW_HIDE);
         }
@@ -2112,7 +2122,42 @@ unsafe extern "system" fn popover_wnd_proc(
                 }
                 handled = true;
             }
+            WM_LBUTTONDOWN => {
+                let px = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
+                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
+                if matches!(rt.state.active_popover, Some(PopoverKind::ControlPanel)) {
+                    match popover_hit_test(&rt.state, &PopoverKind::ControlPanel, px, py) {
+                        PopoverHit::CpBrightness(pct) => {
+                            rt.popover_slider_drag = Some(0);
+                            let _ = SetCapture(hwnd);
+                            rt.state.system.brightness_percent = pct;
+                            let _ = rt.worker.cmd_tx.send(WorkerCommand::SetBrightness(pct));
+                            rt.render_popover_window();
+                            rt.render_dock_fast();
+                        }
+                        PopoverHit::CpVolume(pct) => {
+                            rt.popover_slider_drag = Some(1);
+                            let _ = SetCapture(hwnd);
+                            rt.state.media.volume_percent = pct;
+                            rt.state.media.muted = false;
+                            let _ = rt
+                                .worker
+                                .cmd_tx
+                                .send(WorkerCommand::SetVolume(pct as f32 / 100.0));
+                            rt.render_popover_window();
+                            rt.render_dock_fast();
+                        }
+                        _ => {}
+                    }
+                }
+                handled = true;
+            }
             WM_LBUTTONUP => {
+                if rt.popover_slider_drag.take().is_some() {
+                    let _ = ReleaseCapture();
+                    handled = true;
+                    return;
+                }
                 let px = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
                 if let Some(kind) = rt.state.active_popover.clone() {
@@ -2158,7 +2203,10 @@ unsafe extern "system" fn popover_wnd_proc(
                             rt.render_popover_window();
                         }
                         PopoverHit::WifiToggleRadio => {
+                            rt.state.system.wifi_enabled = !rt.state.system.wifi_enabled;
                             let _ = rt.worker.cmd_tx.send(WorkerCommand::ToggleWifi);
+                            rt.render_popover_window();
+                            rt.render_dock_fast();
                         }
                         PopoverHit::WifiScan => {
                             rt.state.wifi_scanning = true;
@@ -2176,7 +2224,10 @@ unsafe extern "system" fn popover_wnd_proc(
                             rt.close_popover();
                         }
                         PopoverHit::BtToggleRadio => {
+                            rt.state.system.bluetooth_enabled = !rt.state.system.bluetooth_enabled;
                             let _ = rt.worker.cmd_tx.send(WorkerCommand::ToggleBluetooth);
+                            rt.render_popover_window();
+                            rt.render_dock_fast();
                         }
                         PopoverHit::BtScan => {
                             rt.state.bt_scanning = true;
@@ -2282,6 +2333,30 @@ unsafe extern "system" fn popover_wnd_proc(
                             rt.close_popover();
                             lock_workstation();
                         }
+                        PopoverHit::CpCycleTheme => {
+                            let next = match rt.state.config.theme {
+                                DockTheme::LiquidGlass => DockTheme::IosGlass,
+                                DockTheme::IosGlass => DockTheme::Midnight,
+                                DockTheme::Midnight => DockTheme::Black,
+                                DockTheme::Black => DockTheme::White,
+                                DockTheme::White => DockTheme::LiquidGlass,
+                            };
+                            rt.apply_theme(next);
+                            rt.render_popover_window();
+                        }
+                        PopoverHit::CpTogglePomodoro => {
+                            rt.engine.timers.toggle_pomodoro();
+                            rt.render_dock_fast();
+                            rt.render_popover_window();
+                        }
+                        PopoverHit::CpLaunchCalc => {
+                            launch_path("calc.exe");
+                            rt.close_popover();
+                        }
+                        PopoverHit::CpScreenshot => {
+                            rt.close_popover();
+                            launch_path("ms-screenclip:");
+                        }
                         PopoverHit::CalendarPrevMonth => {
                             if let PopoverKind::Calendar { year, month } = kind {
                                 let (ny, nm) = if month == 1 { (year - 1, 12) } else { (year, month - 1) };
@@ -2328,9 +2403,31 @@ unsafe extern "system" fn popover_wnd_proc(
                 handled = true;
             }
             WM_MOUSEMOVE => {
-                if matches!(rt.state.active_popover, Some(PopoverKind::Start)) {
-                    let px = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
-                    let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
+                let px = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
+                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
+                if let Some(which) = rt.popover_slider_drag {
+                    if which == 0 {
+                        let pct = (((px - 52.0) / 248.0).clamp(0.0, 1.0) * 100.0).round() as u8;
+                        if pct != rt.state.system.brightness_percent {
+                            rt.state.system.brightness_percent = pct;
+                            let _ = rt.worker.cmd_tx.send(WorkerCommand::SetBrightness(pct));
+                            rt.render_popover_window();
+                            rt.render_dock_fast();
+                        }
+                    } else if which == 1 {
+                        let pct = (((px - 52.0) / 220.0).clamp(0.0, 1.0) * 100.0).round() as u8;
+                        if pct != rt.state.media.volume_percent || rt.state.media.muted {
+                            rt.state.media.volume_percent = pct;
+                            rt.state.media.muted = false;
+                            let _ = rt
+                                .worker
+                                .cmd_tx
+                                .send(WorkerCommand::SetVolume(pct as f32 / 100.0));
+                            rt.render_popover_window();
+                            rt.render_dock_fast();
+                        }
+                    }
+                } else if matches!(rt.state.active_popover, Some(PopoverKind::Start)) {
                     let hov = start_hover_index(&rt.state, px, py);
                     if hov != rt.state.start_hovered {
                         rt.state.start_hovered = hov;

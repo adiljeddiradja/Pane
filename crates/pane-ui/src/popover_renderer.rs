@@ -19,7 +19,7 @@ pub fn popover_size(kind: &PopoverKind) -> (f32, f32) {
         PopoverKind::Start => (400.0, 412.0),
         PopoverKind::Wifi | PopoverKind::Bluetooth => (310.0, 330.0),
         PopoverKind::AudioOutput => (310.0, 280.0),
-        PopoverKind::ControlPanel => (368.0, 464.0),
+        PopoverKind::ControlPanel => (352.0, 560.0),
         _ => (380.0, 320.0),
     }
 }
@@ -63,6 +63,10 @@ pub enum PopoverHit {
     CpOpenSettings,
     CpOpenCustomizer,
     CpLockPc,
+    CpCycleTheme,
+    CpTogglePomodoro,
+    CpLaunchCalc,
+    CpScreenshot,
 }
 
 fn todays_events(state: &DockState) -> Vec<(usize, &CalendarEvent)> {
@@ -195,27 +199,30 @@ pub fn render_popover(
             tokens: &tokens,
         };
 
-        // Consistent Custom Glass Popover container: rgba(22, 24, 30, 0.78), 1px rgba(255,255,255,0.18), radius 18
-        painter.fill_rounded_rect(
-            RectF::new(0.0, 0.0, w, h),
-            18.0,
-            ColorRgba::new(22.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0, 0.78 * pop_t),
-        );
-        painter.stroke_rounded_rect(
-            RectF::new(0.5, 0.5, w - 1.0, h - 1.0),
-            18.0,
-            ColorRgba::new(1.0, 1.0, 1.0, 0.18 * pop_t),
-            1.0,
-        );
+        // ControlPanel floats individual Liquid Glass pills & circles directly over desktop (no outer box, like macOS Tahoe)
+        if !matches!(kind, PopoverKind::ControlPanel) {
+            // Consistent Custom Glass Popover container: rgba(22, 24, 30, 0.78), 1px rgba(255,255,255,0.18), radius 18
+            painter.fill_rounded_rect(
+                RectF::new(0.0, 0.0, w, h),
+                18.0,
+                ColorRgba::new(22.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0, 0.78 * pop_t),
+            );
+            painter.stroke_rounded_rect(
+                RectF::new(0.5, 0.5, w - 1.0, h - 1.0),
+                18.0,
+                ColorRgba::new(1.0, 1.0, 1.0, 0.18 * pop_t),
+                1.0,
+            );
 
-        let close_r = RectF::new(w - 36.0, 12.0, 24.0, 24.0);
-        painter.fill_circle(
-            close_r.x + 12.0,
-            close_r.y + 12.0,
-            12.0,
-            ColorRgba::new(1.0, 1.0, 1.0, 0.10 * pop_t),
-        );
-        painter.draw_text("\u{00D7}", close_r, 15.0, true, 0, ColorRgba::hex_rgb(0xFFFFFF, 0.92 * pop_t));
+            let close_r = RectF::new(w - 36.0, 12.0, 24.0, 24.0);
+            painter.fill_circle(
+                close_r.x + 12.0,
+                close_r.y + 12.0,
+                12.0,
+                ColorRgba::new(1.0, 1.0, 1.0, 0.10 * pop_t),
+            );
+            painter.draw_text("\u{00D7}", close_r, 15.0, true, 0, ColorRgba::hex_rgb(0xFFFFFF, 0.92 * pop_t));
+        }
 
         match kind {
             PopoverKind::Weather => draw_weather_popover(&painter, state, w),
@@ -801,79 +808,74 @@ fn draw_media_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32) {
     p.draw_text_regular(&state.media.artist, RectF::new(18.0, 100.0, w - 36.0, 22.0), 12.5, 0, muted);
 }
 
-// ---------------------------------------------------------------------------- Liquid Glass Control Panel
+// ---------------------------------------------------------------------------- Liquid Glass Control Panel (macOS Tahoe 26 Style)
 
-fn draw_cp_subcard(p: &WidgetPainter<'_>, r: RectF, active: bool, tint: ColorRgba) {
-    if active {
-        p.fill_rounded_rect_vgrad(r, 14.0, tint.with_alpha(0.36), tint.with_alpha(0.18));
-        p.stroke_rounded_rect_vgrad(
-            RectF::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
-            14.0,
-            tint.with_alpha(0.65),
-            ColorRgba::new(1.0, 1.0, 1.0, 0.08),
-            0.85,
-        );
-    } else {
+fn draw_liquid_pill(p: &WidgetPainter<'_>, r: RectF, radius: f32, active_white: bool) {
+    if active_white {
+        // Luminous frosted white glass circle/pill (active state like Bluetooth / AirDrop in Image 3)
         p.fill_rounded_rect_vgrad(
             r,
-            14.0,
-            ColorRgba::new(1.0, 1.0, 1.0, 0.11),
-            ColorRgba::new(1.0, 1.0, 1.0, 0.05),
+            radius,
+            ColorRgba::new(0.98, 0.99, 1.0, 0.94),
+            ColorRgba::new(0.86, 0.91, 0.97, 0.88),
         );
         p.stroke_rounded_rect_vgrad(
             RectF::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
-            14.0,
-            ColorRgba::new(1.0, 1.0, 1.0, 0.18),
-            ColorRgba::new(1.0, 1.0, 1.0, 0.04),
-            0.75,
+            radius,
+            ColorRgba::new(1.0, 1.0, 1.0, 0.95),
+            ColorRgba::new(1.0, 1.0, 1.0, 0.45),
+            1.0,
+        );
+    } else {
+        // Translucent frosted smoked-glass module with luminous specular top rim
+        p.fill_rounded_rect_vgrad(
+            r,
+            radius,
+            ColorRgba::new(0.38, 0.44, 0.56, 0.52),
+            ColorRgba::new(0.22, 0.27, 0.37, 0.58),
+        );
+        // Subtle top specular highlight sheen
+        let gloss = RectF::new(r.x + 4.0, r.y + 2.0, r.w - 8.0, (r.h * 0.38).min(24.0));
+        p.fill_rounded_rect_vgrad(
+            gloss,
+            (radius - 3.0).max(6.0),
+            ColorRgba::new(1.0, 1.0, 1.0, 0.16),
+            ColorRgba::new(1.0, 1.0, 1.0, 0.0),
+        );
+        p.stroke_rounded_rect_vgrad(
+            RectF::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
+            radius,
+            ColorRgba::new(1.0, 1.0, 1.0, 0.48),
+            ColorRgba::new(1.0, 1.0, 1.0, 0.14),
+            1.0,
         );
     }
 }
 
-fn draw_control_panel_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
-    let white = ColorRgba::hex_rgb(0xFFFFFF, 0.96);
-    let muted = ColorRgba::hex_rgb(0xCBD5E1, 0.78);
+fn draw_control_panel_popover(p: &WidgetPainter<'_>, state: &DockState, _w: f32, _h: f32) {
+    let white = ColorRgba::hex_rgb(0xFFFFFF, 0.97);
+    let muted = ColorRgba::hex_rgb(0xE2E8F0, 0.80);
     let blue = ColorRgba::hex_rgb(0x0A84FF, 1.0);
-    let green = ColorRgba::hex_rgb(0x30D158, 1.0);
-    let purple = ColorRgba::hex_rgb(0xBF5AF2, 1.0);
-    let amber = ColorRgba::hex_rgb(0xFF9F0A, 1.0);
 
-    // Header + live battery pill
-    p.draw_text("Control Panel", RectF::new(18.0, 12.0, 160.0, 24.0), 15.0, true, -1, white);
-    {
-        let bat_r = RectF::new(w - 110.0, 13.0, 66.0, 22.0);
-        let bat_col = if state.system.battery_charging {
-            green
-        } else if state.system.battery_percent <= 20 {
-            ColorRgba::hex_rgb(0xFF453A, 1.0)
-        } else {
-            blue
-        };
-        p.fill_rounded_rect(bat_r, 11.0, bat_col.with_alpha(0.24));
-        p.stroke_rounded_rect(bat_r, 11.0, bat_col.with_alpha(0.55), 0.75);
-        let bat_txt = if state.system.battery_charging {
-            format!("\u{26A1}{}%", state.system.battery_percent)
-        } else {
-            format!("{}%", state.system.battery_percent)
-        };
-        p.draw_text(&bat_txt, bat_r, 10.5, true, 0, white);
-    }
+    // ================= ROW 1 & 2: LEFT (Wi-Fi pill + 2 circles) | RIGHT (Now Playing square) =================
 
-    // --- ROW 1: Connectivity card (left) + Quick Modes (right) ---
-    let conn_r = RectF::new(16.0, 46.0, 166.0, 112.0);
-    draw_cp_subcard(p, conn_r, false, blue);
-
-    // Wi-Fi row inside Connectivity card
-    let wf_cx = conn_r.x + 26.0;
-    let wf_cy = conn_r.y + 30.0;
+    // 1. Wi-Fi wide glass capsule (x=12, y=12, w=160, h=66)
+    let wifi_r = RectF::new(12.0, 12.0, 160.0, 66.0);
+    draw_liquid_pill(p, wifi_r, 33.0, false);
+    let wf_cx = wifi_r.x + 33.0;
+    let wf_cy = wifi_r.y + 33.0;
     p.fill_circle(
         wf_cx,
         wf_cy,
-        15.0,
-        if state.system.wifi_enabled { blue } else { ColorRgba::new(1.0, 1.0, 1.0, 0.14) },
+        22.0,
+        if state.system.wifi_enabled {
+            ColorRgba::hex_rgb(0xFFFFFF, 0.96)
+        } else {
+            ColorRgba::new(1.0, 1.0, 1.0, 0.18)
+        },
     );
-    p.draw_wifi_icon(wf_cx, wf_cy, white);
-    p.draw_text("Wi-Fi", RectF::new(conn_r.x + 48.0, conn_r.y + 13.0, 88.0, 16.0), 11.5, true, -1, white);
+    p.draw_wifi_icon(wf_cx, wf_cy, if state.system.wifi_enabled { blue } else { white });
+    p.draw_text("Wi-Fi", RectF::new(wifi_r.x + 64.0, wifi_r.y + 15.0, 88.0, 18.0), 12.5, true, -1, white);
     let ssid = if !state.system.wifi_enabled {
         "Off"
     } else {
@@ -884,164 +886,180 @@ fn draw_control_panel_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, 
             .map(|n| n.ssid.as_str())
             .unwrap_or("Connected")
     };
-    p.draw_text_regular(ssid, RectF::new(conn_r.x + 48.0, conn_r.y + 29.0, 88.0, 14.0), 9.5, -1, muted);
-    p.draw_chevron(conn_r.right() - 16.0, wf_cy, muted);
+    p.draw_text_regular(ssid, RectF::new(wifi_r.x + 64.0, wifi_r.y + 34.0, 86.0, 16.0), 10.0, -1, muted);
 
-    // Divider
-    p.draw_line(conn_r.x + 14.0, conn_r.y + 56.0, conn_r.right() - 14.0, conn_r.y + 56.0, ColorRgba::new(1.0, 1.0, 1.0, 0.08), 1.0);
-
-    // Bluetooth row inside Connectivity card
-    let bt_cx = conn_r.x + 26.0;
-    let bt_cy = conn_r.y + 84.0;
-    p.fill_circle(
-        bt_cx,
-        bt_cy,
-        15.0,
-        if state.system.bluetooth_enabled { blue } else { ColorRgba::new(1.0, 1.0, 1.0, 0.14) },
-    );
-    p.draw_bluetooth_icon(bt_cx, bt_cy, white);
-    p.draw_text("Bluetooth", RectF::new(conn_r.x + 48.0, conn_r.y + 67.0, 88.0, 16.0), 11.5, true, -1, white);
-    p.draw_text_regular(
-        if state.system.bluetooth_enabled { "On" } else { "Off" },
-        RectF::new(conn_r.x + 48.0, conn_r.y + 83.0, 88.0, 14.0),
-        9.5,
-        -1,
-        muted,
-    );
-    p.draw_chevron(conn_r.right() - 16.0, bt_cy, muted);
-
-    // Right stack: Auto-Hide Dock + Desktop Zen Mode
-    let ah_r = RectF::new(190.0, 46.0, w - 206.0, 52.0);
-    draw_cp_subcard(p, ah_r, state.config.auto_hide, blue);
-    p.fill_circle(
-        ah_r.x + 24.0,
-        ah_r.y + 26.0,
-        13.0,
-        if state.config.auto_hide { blue } else { ColorRgba::new(1.0, 1.0, 1.0, 0.14) },
-    );
-    p.draw_text("\u{21F2}", RectF::new(ah_r.x + 11.0, ah_r.y + 13.0, 26.0, 26.0), 12.0, true, 0, white);
-    p.draw_text("Auto-Hide", RectF::new(ah_r.x + 44.0, ah_r.y + 10.0, ah_r.w - 50.0, 16.0), 11.5, true, -1, white);
-    p.draw_text_regular(
-        if state.config.auto_hide { "Enabled" } else { "Always On" },
-        RectF::new(ah_r.x + 44.0, ah_r.y + 26.0, ah_r.w - 50.0, 14.0),
-        9.5,
-        -1,
-        muted,
+    // 2. Two big glass circles below Wi-Fi: Bluetooth (left) & Wi-Fi Networks / Hotspot (right)
+    let bt_r = RectF::new(12.0, 90.0, 74.0, 66.0);
+    draw_liquid_pill(p, bt_r, 33.0, state.system.bluetooth_enabled);
+    p.draw_bluetooth_icon(
+        bt_r.x + bt_r.w * 0.5,
+        bt_r.y + bt_r.h * 0.5,
+        if state.system.bluetooth_enabled { blue } else { white },
     );
 
-    let zen_r = RectF::new(190.0, 106.0, w - 206.0, 52.0);
-    draw_cp_subcard(p, zen_r, false, purple);
-    p.fill_circle(zen_r.x + 24.0, zen_r.y + 26.0, 13.0, purple.with_alpha(0.75));
-    p.draw_text("\u{263D}", RectF::new(zen_r.x + 11.0, zen_r.y + 13.0, 26.0, 26.0), 12.0, true, 0, white);
-    p.draw_text("Zen Mode", RectF::new(zen_r.x + 44.0, zen_r.y + 10.0, zen_r.w - 50.0, 16.0), 11.5, true, -1, white);
-    p.draw_text_regular("Toggle Widgets", RectF::new(zen_r.x + 44.0, zen_r.y + 26.0, zen_r.w - 50.0, 14.0), 9.5, -1, muted);
+    let net_r = RectF::new(98.0, 90.0, 74.0, 66.0);
+    draw_liquid_pill(p, net_r, 33.0, state.system.wifi_enabled);
+    let ncx = net_r.x + net_r.w * 0.5;
+    let ncy = net_r.y + net_r.h * 0.5;
+    let ncol = if state.system.wifi_enabled { blue } else { white };
+    // Concentric AirDrop/Network radar rings
+    p.stroke_circle(ncx, ncy, 13.0, ncol, 1.8);
+    p.stroke_circle(ncx, ncy, 8.0, ncol, 1.8);
+    p.fill_circle(ncx, ncy, 2.8, ncol);
 
-    // --- ROW 2: Display Brightness Liquid Glass Slider ---
-    let br_card = RectF::new(16.0, 168.0, w - 32.0, 62.0);
-    draw_cp_subcard(p, br_card, false, white);
-    p.draw_text("Display", RectF::new(br_card.x + 14.0, br_card.y + 8.0, 120.0, 16.0), 11.0, true, -1, white);
+    // 3. Right column: Now Playing Glass Square Card (x=184, y=12, w=156, h=144, radius=28)
+    let med_r = RectF::new(184.0, 12.0, 156.0, 144.0);
+    draw_liquid_pill(p, med_r, 28.0, false);
+    let art_r = RectF::new(med_r.x + 14.0, med_r.y + 14.0, 48.0, 48.0);
+    if let Some(art) = &state.media.cover {
+        p.draw_bitmap_rgba(art_r, art, 1.0);
+    } else {
+        p.fill_rounded_rect(art_r, 12.0, ColorRgba::new(1.0, 1.0, 1.0, 0.18));
+        p.draw_text("\u{266B}", art_r, 20.0, true, 0, white);
+    }
+    let m_title = if state.media.title.is_empty() { "Not Playing" } else { &state.media.title };
+    let m_artist = if state.media.artist.is_empty() { "Windows Media" } else { &state.media.artist };
+    p.draw_text(m_title, RectF::new(med_r.x + 14.0, med_r.y + 68.0, med_r.w - 28.0, 18.0), 12.0, true, -1, white);
+    p.draw_text_regular(m_artist, RectF::new(med_r.x + 14.0, med_r.y + 86.0, med_r.w - 28.0, 16.0), 10.0, -1, muted);
+    let mcy = med_r.bottom() - 22.0;
+    p.draw_media_glyph(0, med_r.x + 36.0, mcy, white);
+    p.draw_media_glyph(if state.media.playing { 2 } else { 1 }, med_r.x + med_r.w * 0.5, mcy, white);
+    p.draw_media_glyph(3, med_r.right() - 36.0, mcy, white);
+
+    // ================= ROW 3: Focus/Zen pill + Auto-Hide circle + Customize circle =================
+    let foc_r = RectF::new(12.0, 168.0, 160.0, 64.0);
+    draw_liquid_pill(p, foc_r, 32.0, false);
+    p.fill_circle(foc_r.x + 32.0, foc_r.y + 32.0, 18.0, ColorRgba::new(1.0, 1.0, 1.0, 0.20));
+    p.draw_text("\u{263D}", RectF::new(foc_r.x + 14.0, foc_r.y + 14.0, 36.0, 36.0), 15.0, true, 0, white);
+    p.draw_text("Focus", RectF::new(foc_r.x + 60.0, foc_r.y + 22.0, 90.0, 20.0), 13.0, true, -1, white);
+
+    let ah_r = RectF::new(184.0, 168.0, 74.0, 64.0);
+    draw_liquid_pill(p, ah_r, 32.0, state.config.auto_hide);
+    let ah_fg = if state.config.auto_hide { blue } else { white };
+    // Stage Manager / Auto-Hide dock icon
+    p.stroke_rounded_rect(RectF::new(ah_r.x + 28.0, ah_r.y + 22.0, 22.0, 20.0), 4.0, ah_fg, 1.7);
+    p.fill_rounded_rect(RectF::new(ah_r.x + 21.0, ah_r.y + 24.0, 4.0, 4.0), 1.5, ah_fg);
+    p.fill_rounded_rect(RectF::new(ah_r.x + 21.0, ah_r.y + 30.0, 4.0, 4.0), 1.5, ah_fg);
+    p.fill_rounded_rect(RectF::new(ah_r.x + 21.0, ah_r.y + 36.0, 4.0, 4.0), 1.5, ah_fg);
+
+    let cust_r = RectF::new(266.0, 168.0, 74.0, 64.0);
+    draw_liquid_pill(p, cust_r, 32.0, false);
+    // Overlapping windows icon (Customize Pane)
+    p.stroke_rounded_rect(RectF::new(cust_r.x + 22.0, cust_r.y + 21.0, 18.0, 14.0), 3.0, white, 1.6);
+    p.stroke_rounded_rect(RectF::new(cust_r.x + 30.0, cust_r.y + 27.0, 18.0, 14.0), 3.0, white, 1.6);
+
+    // ================= ROW 4: Display Brightness Liquid Glass Capsule =================
+    let br_r = RectF::new(12.0, 244.0, 328.0, 68.0);
+    draw_liquid_pill(p, br_r, 26.0, false);
+    p.draw_text("Display", RectF::new(br_r.x + 18.0, br_r.y + 10.0, 120.0, 18.0), 12.5, true, -1, white);
     p.draw_text_regular(
         &format!("{}%", state.system.brightness_percent),
-        RectF::new(br_card.right() - 56.0, br_card.y + 8.0, 42.0, 16.0),
-        10.5,
+        RectF::new(br_r.right() - 60.0, br_r.y + 10.0, 42.0, 18.0),
+        11.0,
         1,
         muted,
     );
-    let br_bar = RectF::new(br_card.x + 14.0, br_card.y + 32.0, br_card.w - 28.0, 18.0);
-    p.fill_rounded_rect_vgrad(br_bar, 9.0, ColorRgba::new(0.0, 0.0, 0.0, 0.36), ColorRgba::new(1.0, 1.0, 1.0, 0.08));
-    let br_fw = (br_bar.w * (state.system.brightness_percent as f32 / 100.0).clamp(0.0, 1.0)).max(18.0);
-    p.fill_rounded_rect_vgrad(
-        RectF::new(br_bar.x, br_bar.y, br_fw, br_bar.h),
-        9.0,
-        ColorRgba::hex_rgb(0xFFFFFF, 0.96),
-        ColorRgba::hex_rgb(0xDCE6F2, 0.90),
-    );
-    p.fill_circle(br_bar.x + br_fw - 9.0, br_bar.y + 9.0, 7.5, ColorRgba::hex_rgb(0xFFFFFF, 1.0));
+    // Small sun left, bright sun right
+    p.stroke_circle(br_r.x + 24.0, br_r.y + 45.0, 4.0, muted, 1.3);
+    p.stroke_circle(br_r.right() - 24.0, br_r.y + 45.0, 5.5, white, 1.5);
+    let br_bar = RectF::new(br_r.x + 40.0, br_r.y + 41.0, br_r.w - 80.0, 8.0);
+    p.fill_rounded_rect(br_bar, 4.0, ColorRgba::new(0.0, 0.0, 0.0, 0.25));
+    let br_ratio = (state.system.brightness_percent as f32 / 100.0).clamp(0.0, 1.0);
+    let br_fw = (br_bar.w * br_ratio).max(8.0);
+    p.fill_rounded_rect(RectF::new(br_bar.x, br_bar.y, br_fw, br_bar.h), 4.0, ColorRgba::new(1.0, 1.0, 1.0, 0.72));
+    // Signature macOS Tahoe wide white pill thumb (44x22)
+    let br_tx = (br_bar.x + br_bar.w * br_ratio - 22.0).clamp(br_bar.x - 4.0, br_bar.right() - 40.0);
+    p.fill_rounded_rect(RectF::new(br_tx, br_bar.y - 7.0, 44.0, 22.0), 11.0, ColorRgba::hex_rgb(0xFFFFFF, 0.98));
 
-    // --- ROW 3: Sound & Audio Output Liquid Glass Slider ---
-    let vol_card = RectF::new(16.0, 238.0, w - 32.0, 62.0);
-    draw_cp_subcard(p, vol_card, false, blue);
-    p.draw_speaker_icon(vol_card.x + 22.0, vol_card.y + 16.0, state.media.muted, white);
-    let dev = if state.media.device_name.is_empty() { "Sound" } else { &state.media.device_name };
-    p.draw_text(dev, RectF::new(vol_card.x + 36.0, vol_card.y + 8.0, vol_card.w - 120.0, 16.0), 11.0, true, -1, white);
-    let vol_lbl = if state.media.muted {
+    // ================= ROW 5: Sound Volume Liquid Glass Capsule =================
+    let vol_r = RectF::new(12.0, 324.0, 328.0, 68.0);
+    draw_liquid_pill(p, vol_r, 26.0, false);
+    p.draw_text("Sound", RectF::new(vol_r.x + 18.0, vol_r.y + 10.0, 120.0, 18.0), 12.5, true, -1, white);
+    let vol_txt = if state.media.muted {
         "Muted".to_string()
     } else {
         format!("{}%", state.media.volume_percent)
     };
-    p.draw_text_regular(&vol_lbl, RectF::new(vol_card.right() - 86.0, vol_card.y + 8.0, 44.0, 16.0), 10.5, 1, muted);
-    let out_pill = RectF::new(vol_card.right() - 36.0, vol_card.y + 6.0, 24.0, 20.0);
-    p.fill_rounded_rect(out_pill, 6.0, ColorRgba::new(1.0, 1.0, 1.0, 0.12));
-    p.draw_chevron(out_pill.x + 12.0, out_pill.y + 10.0, white);
+    p.draw_text_regular(&vol_txt, RectF::new(vol_r.right() - 96.0, vol_r.y + 10.0, 50.0, 18.0), 11.0, 1, muted);
+    p.draw_speaker_icon(vol_r.x + 24.0, vol_r.y + 45.0, state.media.muted, white);
 
-    let vol_bar = RectF::new(vol_card.x + 14.0, vol_card.y + 32.0, vol_card.w - 28.0, 18.0);
-    p.fill_rounded_rect_vgrad(vol_bar, 9.0, ColorRgba::new(0.0, 0.0, 0.0, 0.36), ColorRgba::new(1.0, 1.0, 1.0, 0.08));
-    let vol_fw = (vol_bar.w * (state.media.volume_percent as f32 / 100.0).clamp(0.0, 1.0)).max(18.0);
-    let (vt, vb) = if state.media.muted {
-        (ColorRgba::new(1.0, 1.0, 1.0, 0.35), ColorRgba::new(1.0, 1.0, 1.0, 0.22))
-    } else {
-        (ColorRgba::hex_rgb(0x47A8FF, 0.98), ColorRgba::hex_rgb(0x0A78FF, 0.98))
-    };
-    p.fill_rounded_rect_vgrad(RectF::new(vol_bar.x, vol_bar.y, vol_fw, vol_bar.h), 9.0, vt, vb);
-    p.fill_circle(vol_bar.x + vol_fw - 9.0, vol_bar.y + 9.0, 7.5, ColorRgba::hex_rgb(0xFFFFFF, 1.0));
-
-    // --- ROW 4: Now Playing Mini Glass Card ---
-    let med_card = RectF::new(16.0, 308.0, w - 32.0, 68.0);
-    draw_cp_subcard(p, med_card, state.media.playing, amber);
-    let art_r = RectF::new(med_card.x + 12.0, med_card.y + 12.0, 44.0, 44.0);
-    if let Some(art) = &state.media.cover {
-        p.draw_bitmap_rgba(art_r, art, 1.0);
-    } else {
-        p.fill_rounded_rect(art_r, 10.0, ColorRgba::new(1.0, 1.0, 1.0, 0.12));
-        p.draw_text("\u{266B}", art_r, 18.0, true, 0, white);
-    }
-    let m_title = if state.media.title.is_empty() { "Not Playing" } else { &state.media.title };
-    let m_artist = if state.media.artist.is_empty() { "Windows Media" } else { &state.media.artist };
-    p.draw_text(m_title, RectF::new(med_card.x + 66.0, med_card.y + 14.0, med_card.w - 176.0, 18.0), 12.0, true, -1, white);
-    p.draw_text_regular(m_artist, RectF::new(med_card.x + 66.0, med_card.y + 34.0, med_card.w - 176.0, 16.0), 10.0, -1, muted);
-
-    let m_cy = med_card.y + 34.0;
-    let m_prev_x = med_card.right() - 88.0;
-    let m_play_x = med_card.right() - 54.0;
-    let m_next_x = med_card.right() - 20.0;
-    p.fill_circle(m_prev_x, m_cy, 13.0, ColorRgba::new(1.0, 1.0, 1.0, 0.10));
-    p.fill_circle(m_play_x, m_cy, 15.0, ColorRgba::new(1.0, 1.0, 1.0, 0.18));
-    p.fill_circle(m_next_x, m_cy, 13.0, ColorRgba::new(1.0, 1.0, 1.0, 0.10));
-    p.draw_media_glyph(0, m_prev_x, m_cy, white);
-    p.draw_media_glyph(if state.media.playing { 2 } else { 1 }, m_play_x, m_cy, white);
-    p.draw_media_glyph(3, m_next_x, m_cy, white);
-
-    // --- ROW 5: Telemetry Line + Quick Action Strip ---
-    let stats = format!(
-        "CPU {}%   \u{00B7}   RAM {}%   \u{00B7}   Disk C: {}/{} GB",
-        state.system.cpu_percent,
-        state.system.ram_percent,
-        state.system.disk_used_gb,
-        state.system.disk_total_gb
+    let vol_bar = RectF::new(vol_r.x + 40.0, vol_r.y + 41.0, vol_r.w - 108.0, 8.0);
+    p.fill_rounded_rect(vol_bar, 4.0, ColorRgba::new(0.0, 0.0, 0.0, 0.25));
+    let vol_ratio = (state.media.volume_percent as f32 / 100.0).clamp(0.0, 1.0);
+    let vol_fw = (vol_bar.w * vol_ratio).max(8.0);
+    p.fill_rounded_rect(
+        RectF::new(vol_bar.x, vol_bar.y, vol_fw, vol_bar.h),
+        4.0,
+        if state.media.muted { ColorRgba::new(1.0, 1.0, 1.0, 0.30) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.78) },
     );
-    p.draw_text_regular(&stats, RectF::new(16.0, 386.0, w - 32.0, 18.0), 10.0, 0, muted);
+    let vol_tx = (vol_bar.x + vol_bar.w * vol_ratio - 22.0).clamp(vol_bar.x - 4.0, vol_bar.right() - 40.0);
+    p.fill_rounded_rect(RectF::new(vol_tx, vol_bar.y - 7.0, 44.0, 22.0), 11.0, ColorRgba::hex_rgb(0xFFFFFF, 0.98));
 
-    let py = h - 46.0;
-    let bw = (w - 32.0 - 24.0) / 4.0;
-    let armed_sleep = state.power_armed.map(|(k, _)| k == 0).unwrap_or(false);
-    for (idx, (lbl, accent)) in [
-        ("Settings", blue),
-        ("Customize", purple),
-        ("Lock PC", amber),
-        (if armed_sleep { "Confirm?" } else { "Sleep" }, ColorRgba::hex_rgb(0xFF453A, 1.0)),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let r = RectF::new(16.0 + idx as f32 * (bw + 8.0), py, bw, 32.0);
-        let active = idx == 3 && armed_sleep;
-        p.fill_rounded_rect(
-            r,
-            10.0,
-            if active { *accent } else { ColorRgba::new(1.0, 1.0, 1.0, 0.10) },
-        );
-        p.stroke_rounded_rect(r, 10.0, ColorRgba::new(1.0, 1.0, 1.0, 0.14), 0.75);
-        p.draw_text(lbl, r, 10.5, true, 0, white);
+    // AirPlay / Audio Output circle button on the right of Sound card
+    let air_cx = vol_r.right() - 26.0;
+    let air_cy = vol_r.y + 45.0;
+    p.fill_circle(air_cx, air_cy, 15.0, ColorRgba::new(1.0, 1.0, 1.0, 0.16));
+    p.stroke_circle(air_cx, air_cy - 1.0, 6.5, white, 1.4);
+    p.fill_polygon(&[(air_cx, air_cy + 1.0), (air_cx - 4.5, air_cy + 6.5), (air_cx + 4.5, air_cy + 6.5)], white);
+
+    // ================= ROW 6: Two Medium Pills (Glass Theme + Settings) =================
+    let th_r = RectF::new(12.0, 404.0, 158.0, 64.0);
+    draw_liquid_pill(p, th_r, 32.0, false);
+    p.stroke_circle(th_r.x + 32.0, th_r.y + 32.0, 10.5, white, 1.8);
+    p.fill_circle(th_r.x + 32.0, th_r.y + 32.0, 5.0, white);
+    p.draw_text("Theme", RectF::new(th_r.x + 54.0, th_r.y + 15.0, 94.0, 16.0), 12.0, true, -1, white);
+    p.draw_text_regular(state.config.theme.display_name(), RectF::new(th_r.x + 54.0, th_r.y + 32.0, 94.0, 16.0), 10.0, -1, muted);
+
+    let set_r = RectF::new(182.0, 404.0, 158.0, 64.0);
+    draw_liquid_pill(p, set_r, 32.0, false);
+    // Waveform / Settings bars icon
+    for (i, bh) in [10.0, 18.0, 14.0, 20.0, 10.0].iter().enumerate() {
+        let bx = set_r.x + 22.0 + i as f32 * 5.0;
+        p.fill_rounded_rect(RectF::new(bx, set_r.y + 32.0 - bh * 0.5, 2.5, *bh), 1.2, white);
+    }
+    p.draw_text("Settings", RectF::new(set_r.x + 56.0, set_r.y + 15.0, 92.0, 16.0), 12.0, true, -1, white);
+    p.draw_text_regular("Windows", RectF::new(set_r.x + 56.0, set_r.y + 32.0, 92.0, 16.0), 10.0, -1, muted);
+
+    // ================= ROW 7: Four Round Glass Utility Circles =================
+    // 1. Timer/Pomodoro | 2. Calculator | 3. Lock PC | 4. Screenshot
+    let circ_y = 480.0;
+    let circ_d = 68.0;
+    let circ_gap = 18.6;
+    for i in 0..4usize {
+        let cx_x = 12.0 + i as f32 * (circ_d + circ_gap);
+        let cr = RectF::new(cx_x, circ_y, circ_d, circ_d);
+        draw_liquid_pill(p, cr, circ_d * 0.5, false);
+        let cx = cr.x + cr.w * 0.5;
+        let cy = cr.y + cr.h * 0.5;
+        match i {
+            0 => {
+                // Stopwatch / Timer icon
+                p.stroke_circle(cx, cy + 2.0, 11.0, white, 1.8);
+                p.draw_line(cx, cy + 2.0, cx + 4.5, cy - 3.5, white, 1.8);
+                p.draw_line(cx - 3.5, cy - 11.5, cx + 3.5, cy - 11.5, white, 1.8);
+            }
+            1 => {
+                // Calculator icon
+                p.stroke_rounded_rect(RectF::new(cx - 9.0, cy - 11.0, 18.0, 22.0), 3.5, white, 1.7);
+                p.fill_rounded_rect(RectF::new(cx - 5.5, cy - 7.5, 11.0, 4.0), 1.0, white);
+                for gy in 0..2 {
+                    for gx in 0..3 {
+                        p.fill_circle(cx - 4.0 + gx as f32 * 4.0, cy + 1.0 + gy as f32 * 4.5, 1.3, white);
+                    }
+                }
+            }
+            2 => {
+                // Lock PC icon
+                p.stroke_rounded_rect(RectF::new(cx - 9.0, cy - 1.0, 18.0, 13.0), 3.5, white, 1.7);
+                p.stroke_circle(cx, cy - 5.0, 5.5, white, 1.7);
+                p.fill_circle(cx, cy + 5.0, 2.0, white);
+            }
+            _ => {
+                // Screenshot / Snipping Tool viewfinder icon
+                p.stroke_rounded_rect(RectF::new(cx - 11.0, cy - 8.5, 22.0, 17.0), 4.0, white, 1.7);
+                p.stroke_circle(cx, cy, 4.2, white, 1.7);
+            }
+        }
     }
 }
 
@@ -1049,7 +1067,9 @@ fn draw_control_panel_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, 
 
 pub fn popover_hit_test(state: &DockState, kind: &PopoverKind, px: f32, py: f32) -> PopoverHit {
     let (w, h) = popover_size(kind);
-    if RectF::new(w - 36.0, 12.0, 24.0, 24.0).contains(px, py) {
+    if !matches!(kind, PopoverKind::ControlPanel)
+        && RectF::new(w - 36.0, 12.0, 24.0, 24.0).contains(px, py)
+    {
         return PopoverHit::Close;
     }
     match kind {
@@ -1132,61 +1152,78 @@ pub fn popover_hit_test(state: &DockState, kind: &PopoverKind, px: f32, py: f32)
             }
         }
         PopoverKind::ControlPanel => {
-            let conn_r = RectF::new(16.0, 46.0, 166.0, 112.0);
-            if RectF::new(conn_r.right() - 32.0, conn_r.y, 32.0, 56.0).contains(px, py) {
-                return PopoverHit::CpOpenWifi;
-            }
-            if RectF::new(conn_r.x, conn_r.y, conn_r.w - 32.0, 56.0).contains(px, py) {
+            // Wi-Fi wide pill: left circle toggles Wi-Fi, right area opens Wi-Fi networks
+            if RectF::new(12.0, 12.0, 58.0, 66.0).contains(px, py) {
                 return PopoverHit::WifiToggleRadio;
             }
-            if RectF::new(conn_r.right() - 32.0, conn_r.y + 56.0, 32.0, 56.0).contains(px, py) {
-                return PopoverHit::CpOpenBluetooth;
+            if RectF::new(70.0, 12.0, 102.0, 66.0).contains(px, py) {
+                return PopoverHit::CpOpenWifi;
             }
-            if RectF::new(conn_r.x, conn_r.y + 56.0, conn_r.w - 32.0, 56.0).contains(px, py) {
+            // Bluetooth circle & Wi-Fi Networks circle
+            if RectF::new(12.0, 90.0, 74.0, 66.0).contains(px, py) {
                 return PopoverHit::BtToggleRadio;
             }
-            if RectF::new(190.0, 46.0, w - 206.0, 52.0).contains(px, py) {
-                return PopoverHit::CpToggleAutoHide;
+            if RectF::new(98.0, 90.0, 74.0, 66.0).contains(px, py) {
+                return PopoverHit::CpOpenWifi;
             }
-            if RectF::new(190.0, 106.0, w - 206.0, 52.0).contains(px, py) {
+            // Now Playing square media buttons
+            let med_r = RectF::new(184.0, 12.0, 156.0, 144.0);
+            if RectF::new(med_r.x + 12.0, med_r.bottom() - 42.0, 44.0, 40.0).contains(px, py) {
+                return PopoverHit::CpMediaPrev;
+            }
+            if RectF::new(med_r.x + 56.0, med_r.bottom() - 42.0, 44.0, 40.0).contains(px, py) {
+                return PopoverHit::CpMediaPlayPause;
+            }
+            if RectF::new(med_r.x + 100.0, med_r.bottom() - 42.0, 44.0, 40.0).contains(px, py) {
+                return PopoverHit::CpMediaNext;
+            }
+            // Row 3: Focus/Zen | Auto-Hide | Customize
+            if RectF::new(12.0, 168.0, 160.0, 64.0).contains(px, py) {
                 return PopoverHit::CpToggleZen;
             }
-            let br_bar = RectF::new(30.0, 196.0, w - 60.0, 26.0);
+            if RectF::new(184.0, 168.0, 74.0, 64.0).contains(px, py) {
+                return PopoverHit::CpToggleAutoHide;
+            }
+            if RectF::new(266.0, 168.0, 74.0, 64.0).contains(px, py) {
+                return PopoverHit::CpOpenCustomizer;
+            }
+            // Row 4: Display Brightness slider (generous vertical hit area for smooth click/drag)
+            let br_bar = RectF::new(52.0, 270.0, 248.0, 38.0);
             if br_bar.contains(px, py) {
                 let pct = (((px - br_bar.x) / br_bar.w).clamp(0.0, 1.0) * 100.0).round() as u8;
                 return PopoverHit::CpBrightness(pct);
             }
-            let vol_card = RectF::new(16.0, 238.0, w - 32.0, 62.0);
-            if RectF::new(vol_card.x + 8.0, vol_card.y + 4.0, 28.0, 24.0).contains(px, py) {
+            // Row 5: Sound mute icon, Volume slider, AirPlay/Audio Output circle
+            if RectF::new(12.0, 348.0, 40.0, 40.0).contains(px, py) {
                 return PopoverHit::CpToggleMute;
             }
-            if RectF::new(vol_card.right() - 40.0, vol_card.y + 4.0, 32.0, 24.0).contains(px, py) {
+            if RectF::new(294.0, 348.0, 46.0, 40.0).contains(px, py) {
                 return PopoverHit::CpOpenAudio;
             }
-            let vol_bar = RectF::new(30.0, 266.0, w - 60.0, 26.0);
+            let vol_bar = RectF::new(52.0, 350.0, 220.0, 38.0);
             if vol_bar.contains(px, py) {
                 let pct = (((px - vol_bar.x) / vol_bar.w).clamp(0.0, 1.0) * 100.0).round() as u8;
                 return PopoverHit::CpVolume(pct);
             }
-            let med_card = RectF::new(16.0, 308.0, w - 32.0, 68.0);
-            if RectF::new(med_card.right() - 104.0, med_card.y + 14.0, 30.0, 40.0).contains(px, py) {
-                return PopoverHit::CpMediaPrev;
+            // Row 6: Glass Theme pill | Settings pill
+            if RectF::new(12.0, 404.0, 158.0, 64.0).contains(px, py) {
+                return PopoverHit::CpCycleTheme;
             }
-            if RectF::new(med_card.right() - 72.0, med_card.y + 14.0, 34.0, 40.0).contains(px, py) {
-                return PopoverHit::CpMediaPlayPause;
+            if RectF::new(182.0, 404.0, 158.0, 64.0).contains(px, py) {
+                return PopoverHit::CpOpenSettings;
             }
-            if RectF::new(med_card.right() - 36.0, med_card.y + 14.0, 30.0, 40.0).contains(px, py) {
-                return PopoverHit::CpMediaNext;
-            }
-            let py0 = h - 46.0;
-            let bw = (w - 32.0 - 24.0) / 4.0;
-            for idx in 0..4usize {
-                if RectF::new(16.0 + idx as f32 * (bw + 8.0), py0, bw, 32.0).contains(px, py) {
-                    return match idx {
-                        0 => PopoverHit::CpOpenSettings,
-                        1 => PopoverHit::CpOpenCustomizer,
+            // Row 7: 4 round utility circles (Timer, Calc, Lock, Screenshot)
+            let circ_y = 480.0;
+            let circ_d = 68.0;
+            let circ_gap = 18.6;
+            for i in 0..4usize {
+                let cx_x = 12.0 + i as f32 * (circ_d + circ_gap);
+                if RectF::new(cx_x, circ_y, circ_d, circ_d).contains(px, py) {
+                    return match i {
+                        0 => PopoverHit::CpTogglePomodoro,
+                        1 => PopoverHit::CpLaunchCalc,
                         2 => PopoverHit::CpLockPc,
-                        _ => PopoverHit::StartPower(0),
+                        _ => PopoverHit::CpScreenshot,
                     };
                 }
             }
