@@ -128,6 +128,14 @@ pub fn power_action(kind: u8) {
     let _ = cmd.creation_flags(CREATE_NO_WINDOW).spawn();
 }
 
+/// Locks the Windows desktop immediately (`LockWorkStation`).
+pub fn lock_workstation() {
+    let _ = Command::new("rundll32.exe")
+        .args(["user32.dll,LockWorkStation"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
 /// Reveals a file in Explorer (used by the Dynamic Island file shelf).
 pub fn reveal_in_explorer(path: &str) {
     if path.contains('"') {

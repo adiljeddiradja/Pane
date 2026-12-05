@@ -58,6 +58,7 @@ pub enum HitTarget {
     MediaPrev,
     MediaPlayPause,
     MediaNext,
+    ControlPanelButton,
     CustomizeButton,
     SliderTrack { widget_index: usize, ratio_x_thousand: u16 },
     QuickToggleWifi(usize),
@@ -102,6 +103,7 @@ pub struct DockLayout {
     pub media_prev: Option<RectF>,
     pub media_play: Option<RectF>,
     pub media_next: Option<RectF>,
+    pub control_panel_btn: Option<RectF>,
     pub customize_btn: Option<RectF>,
     /// Un-magnified icon centres: stable reference for the magnification gaussian
     pub base_centers: Vec<f32>,
@@ -126,6 +128,8 @@ impl DockLayout {
         let icon_gap = 6.0;
         let gap = tokens.item_gap;
         let gear_w = 28.0;
+        let cc_w = 28.0;
+        let cc_gap = 6.0;
         let capped_apps = app_count.min(9);
         let n = widget_specs.len();
 
@@ -142,7 +146,7 @@ impl DockLayout {
             }
         }
 
-        let fixed = tokens.dock_padding_x * 2.0 + gear_w + gap * n as f32;
+        let fixed = tokens.dock_padding_x * 2.0 + cc_w + cc_gap + gear_w + gap * n as f32;
         let sum_pref: f32 = pref.iter().sum();
         let sum_min: f32 = minw.iter().sum();
         let safe_max = max_width.max(420.0);
@@ -214,6 +218,13 @@ impl DockLayout {
         }
 
         let gear_h = inner_h * 0.72;
+        let control_panel_btn = Some(RectF::new(
+            cursor_x,
+            y + (inner_h - gear_h) * 0.5,
+            cc_w,
+            gear_h,
+        ));
+        cursor_x += cc_w + cc_gap;
         let customize_btn = Some(RectF::new(cursor_x, y + (inner_h - gear_h) * 0.5, gear_w, gear_h));
         cursor_x += gear_w + tokens.dock_padding_x;
 
@@ -230,6 +241,7 @@ impl DockLayout {
             media_prev,
             media_play,
             media_next,
+            control_panel_btn,
             customize_btn,
             base_centers: Vec::new(),
         }
@@ -249,6 +261,7 @@ impl DockLayout {
         self.media_prev = self.media_prev.map(|r| r.shifted(dx));
         self.media_play = self.media_play.map(|r| r.shifted(dx));
         self.media_next = self.media_next.map(|r| r.shifted(dx));
+        self.control_panel_btn = self.control_panel_btn.map(|r| r.shifted(dx));
         self.customize_btn = self.customize_btn.map(|r| r.shifted(dx));
     }
 
@@ -281,6 +294,12 @@ impl DockLayout {
                 if slot.remove_badge.contains(px, py) {
                     return HitTarget::WidgetRemoveBadge(slot.index);
                 }
+            }
+        }
+
+        if let Some(cb) = self.control_panel_btn {
+            if cb.contains(px, py) {
+                return HitTarget::ControlPanelButton;
             }
         }
 

@@ -215,6 +215,7 @@ pub enum PopoverKind {
     Wifi,
     Bluetooth,
     AudioOutput,
+    ControlPanel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

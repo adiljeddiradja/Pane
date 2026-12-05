@@ -172,6 +172,32 @@ pub fn render_dock(
                 }
             }
 
+            // Liquid Glass Control Panel button (macOS Control Center dual-slider icon)
+            if let Some(cb) = state.layout.control_panel_btn {
+                let is_hov = matches!(state.hover_target, HitTarget::ControlPanelButton);
+                let is_open = matches!(state.active_popover, Some(pane_core::PopoverKind::ControlPanel));
+                painter.fill_rounded_rect(
+                    cb,
+                    cb.h * 0.5,
+                    if is_open {
+                        ColorRgba::hex_rgb(0x0A84FF, 0.85)
+                    } else if is_hov {
+                        tokens.card_bg_hover
+                    } else {
+                        tokens.card_bg
+                    },
+                );
+                let cx = cb.x + cb.w * 0.5;
+                let cy = cb.y + cb.h * 0.5;
+                let fg = ColorRgba::hex_rgb(0xFFFFFF, 0.95);
+                // Top toggle pill (dot on right)
+                painter.stroke_rounded_rect(RectF::new(cx - 6.5, cy - 5.5, 13.0, 4.5), 2.2, fg.with_alpha(0.85), 1.1);
+                painter.fill_circle(cx + 3.8, cy - 3.25, 1.8, fg);
+                // Bottom toggle pill (dot on left)
+                painter.stroke_rounded_rect(RectF::new(cx - 6.5, cy + 1.0, 13.0, 4.5), 2.2, fg.with_alpha(0.85), 1.1);
+                painter.fill_circle(cx - 3.8, cy + 3.25, 1.8, fg);
+            }
+
             // Customize gear
             if let Some(gb) = state.layout.customize_btn {
                 let is_hov = matches!(state.hover_target, HitTarget::CustomizeButton);

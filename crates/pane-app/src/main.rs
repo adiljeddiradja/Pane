@@ -37,7 +37,7 @@ use pane_win32::hotkey::{HotkeyManager, HOTKEY_ID_OPEN_PICKER, HOTKEY_ID_TOGGLE_
 use pane_win32::monitor::{
     dpi_for_window, enable_per_monitor_dpi_v2, primary_monitor, MonitorMetrics,
 };
-use pane_win32::startmenu::{launch_path, power_action, reveal_in_explorer};
+use pane_win32::startmenu::{launch_path, lock_workstation, power_action, reveal_in_explorer};
 use pane_win32::startup::{set_launch_at_startup, wait_for_desktop_shell_ready};
 use pane_win32::system_info::open_ms_settings;
 use pane_win32::taskbar::{restore_taskbar_global, TaskbarGuard};
@@ -1490,6 +1490,15 @@ unsafe extern "system" fn dock_wnd_proc(
                     .layout
                     .hit_test(px, py, rt.state.edit_mode || rt.state.customizer_open);
                 match hit {
+                    HitTarget::ControlPanelButton => {
+                        let anchor = rt
+                            .state
+                            .layout
+                            .control_panel_btn
+                            .map(|r| r.x + r.w * 0.5)
+                            .unwrap_or(px);
+                        rt.open_popover(PopoverKind::ControlPanel, anchor);
+                    }
                     HitTarget::CustomizeButton => {
                         if rt.state.customizer_open {
                             rt.close_customizer();
@@ -2190,6 +2199,88 @@ unsafe extern "system" fn popover_wnd_proc(
                         PopoverHit::AudioOpenAdvanced => {
                             open_ms_settings("ms-settings:sound");
                             rt.close_popover();
+                        }
+                        PopoverHit::CpOpenWifi => {
+                            let anchor = rt
+                                .state
+                                .layout
+                                .control_panel_btn
+                                .map(|r| r.x + r.w * 0.5)
+                                .unwrap_or(rt.state.layout.total_width - 40.0);
+                            rt.open_popover(PopoverKind::Wifi, anchor);
+                        }
+                        PopoverHit::CpOpenBluetooth => {
+                            let anchor = rt
+                                .state
+                                .layout
+                                .control_panel_btn
+                                .map(|r| r.x + r.w * 0.5)
+                                .unwrap_or(rt.state.layout.total_width - 40.0);
+                            rt.open_popover(PopoverKind::Bluetooth, anchor);
+                        }
+                        PopoverHit::CpOpenAudio => {
+                            let anchor = rt
+                                .state
+                                .layout
+                                .control_panel_btn
+                                .map(|r| r.x + r.w * 0.5)
+                                .unwrap_or(rt.state.layout.total_width - 40.0);
+                            rt.open_popover(PopoverKind::AudioOutput, anchor);
+                        }
+                        PopoverHit::CpToggleAutoHide => {
+                            rt.state.config.auto_hide = !rt.state.config.auto_hide;
+                            let _ = rt.state.config.save_atomic();
+                            rt.evaluate_auto_hide();
+                            rt.render_popover_window();
+                        }
+                        PopoverHit::CpToggleZen => {
+                            rt.desktop_cfg.zen_mode = !rt.desktop_cfg.zen_mode;
+                            let _ = rt.desktop_cfg.save_atomic();
+                            rt.render_desktop_window();
+                            rt.render_popover_window();
+                        }
+                        PopoverHit::CpBrightness(pct) => {
+                            rt.state.system.brightness_percent = pct;
+                            let _ = rt.worker.cmd_tx.send(WorkerCommand::SetBrightness(pct));
+                            rt.render_popover_window();
+                            rt.render_dock_fast();
+                        }
+                        PopoverHit::CpVolume(pct) => {
+                            rt.state.media.volume_percent = pct;
+                            rt.state.media.muted = false;
+                            let _ = rt
+                                .worker
+                                .cmd_tx
+                                .send(WorkerCommand::SetVolume(pct as f32 / 100.0));
+                            rt.render_popover_window();
+                            rt.render_dock_fast();
+                        }
+                        PopoverHit::CpToggleMute => {
+                            rt.state.media.muted = !rt.state.media.muted;
+                            let _ = rt.worker.cmd_tx.send(WorkerCommand::ToggleMute);
+                            rt.render_popover_window();
+                            rt.render_dock_fast();
+                        }
+                        PopoverHit::CpMediaPrev => {
+                            let _ = rt.worker.cmd_tx.send(WorkerCommand::SkipPrev);
+                        }
+                        PopoverHit::CpMediaPlayPause => {
+                            let _ = rt.worker.cmd_tx.send(WorkerCommand::TogglePlayPause);
+                        }
+                        PopoverHit::CpMediaNext => {
+                            let _ = rt.worker.cmd_tx.send(WorkerCommand::SkipNext);
+                        }
+                        PopoverHit::CpOpenSettings => {
+                            open_ms_settings("ms-settings:");
+                            rt.close_popover();
+                        }
+                        PopoverHit::CpOpenCustomizer => {
+                            rt.close_popover();
+                            rt.open_customizer();
+                        }
+                        PopoverHit::CpLockPc => {
+                            rt.close_popover();
+                            lock_workstation();
                         }
                         PopoverHit::CalendarPrevMonth => {
                             if let PopoverKind::Calendar { year, month } = kind {
