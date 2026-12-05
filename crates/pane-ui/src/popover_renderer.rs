@@ -19,7 +19,7 @@ pub fn popover_size(kind: &PopoverKind) -> (f32, f32) {
         PopoverKind::Start => (400.0, 412.0),
         PopoverKind::Wifi | PopoverKind::Bluetooth => (310.0, 330.0),
         PopoverKind::AudioOutput => (310.0, 280.0),
-        PopoverKind::ControlPanel => (352.0, 560.0),
+        PopoverKind::ControlPanel => (344.0, 554.0),
         _ => (380.0, 320.0),
     }
 }
@@ -808,74 +808,162 @@ fn draw_media_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32) {
     p.draw_text_regular(&state.media.artist, RectF::new(18.0, 100.0, w - 36.0, 22.0), 12.5, 0, muted);
 }
 
-// ---------------------------------------------------------------------------- Liquid Glass Control Panel (macOS Tahoe 26 Style)
+// ---------------------------------------------------------------------------- Liquid Glass Control Panel (Refined Obsidian Glass)
 
-fn draw_liquid_pill(p: &WidgetPainter<'_>, r: RectF, radius: f32, active_white: bool) {
-    if active_white {
-        // Luminous frosted white glass circle/pill (active state like Bluetooth / AirDrop in Image 3)
-        p.fill_rounded_rect_vgrad(
-            r,
-            radius,
-            ColorRgba::new(0.98, 0.99, 1.0, 0.94),
-            ColorRgba::new(0.86, 0.91, 0.97, 0.88),
+fn shrink_rect(r: RectF, factor: f32) -> RectF {
+    let nw = r.w * factor;
+    let nh = r.h * factor;
+    RectF::new(r.x + (r.w - nw) * 0.5, r.y + (r.h - nh) * 0.5, nw, nh)
+}
+
+fn draw_liquid_pill(
+    p: &WidgetPainter<'_>,
+    r: RectF,
+    radius: f32,
+    active_tint: Option<ColorRgba>,
+    hovered: bool,
+    pressed: bool,
+) -> RectF {
+    let dr = if pressed { shrink_rect(r, 0.93) } else { r };
+    let rad = if pressed { radius * 0.93 } else { radius };
+
+    // Soft floating drop shadow
+    p.fill_rounded_rect(
+        RectF::new(dr.x, dr.y + 3.0, dr.w, dr.h),
+        rad,
+        ColorRgba::new(0.0, 0.0, 0.0, 0.36),
+    );
+
+    if let Some(tint) = active_tint {
+        let boost = if pressed { 0.14 } else if hovered { 0.08 } else { 0.0 };
+        let top = ColorRgba::new(
+            (tint.r + 0.12 + boost).min(1.0),
+            (tint.g + 0.12 + boost).min(1.0),
+            (tint.b + 0.12 + boost).min(1.0),
+            0.90,
         );
+        let bot = ColorRgba::new(
+            (tint.r * 0.78 + boost).min(1.0),
+            (tint.g * 0.78 + boost).min(1.0),
+            (tint.b * 0.78 + boost).min(1.0),
+            0.94,
+        );
+        p.fill_rounded_rect_vgrad(dr, rad, top, bot);
         p.stroke_rounded_rect_vgrad(
-            RectF::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
-            radius,
-            ColorRgba::new(1.0, 1.0, 1.0, 0.95),
-            ColorRgba::new(1.0, 1.0, 1.0, 0.45),
-            1.0,
+            RectF::new(dr.x + 0.5, dr.y + 0.5, dr.w - 1.0, dr.h - 1.0),
+            rad,
+            ColorRgba::new(1.0, 1.0, 1.0, if hovered { 0.52 } else { 0.34 }),
+            ColorRgba::new(1.0, 1.0, 1.0, 0.08),
+            0.85,
         );
     } else {
-        // Translucent frosted smoked-glass module with luminous specular top rim
+        let lift = if pressed { 0.12 } else if hovered { 0.07 } else { 0.0 };
         p.fill_rounded_rect_vgrad(
-            r,
-            radius,
-            ColorRgba::new(0.38, 0.44, 0.56, 0.52),
-            ColorRgba::new(0.22, 0.27, 0.37, 0.58),
-        );
-        // Subtle top specular highlight sheen
-        let gloss = RectF::new(r.x + 4.0, r.y + 2.0, r.w - 8.0, (r.h * 0.38).min(24.0));
-        p.fill_rounded_rect_vgrad(
-            gloss,
-            (radius - 3.0).max(6.0),
-            ColorRgba::new(1.0, 1.0, 1.0, 0.16),
-            ColorRgba::new(1.0, 1.0, 1.0, 0.0),
+            dr,
+            rad,
+            ColorRgba::new(0.11 + lift, 0.13 + lift, 0.19 + lift, 0.82),
+            ColorRgba::new(0.05 + lift * 0.5, 0.07 + lift * 0.5, 0.11 + lift * 0.5, 0.88),
         );
         p.stroke_rounded_rect_vgrad(
-            RectF::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
-            radius,
-            ColorRgba::new(1.0, 1.0, 1.0, 0.48),
-            ColorRgba::new(1.0, 1.0, 1.0, 0.14),
-            1.0,
+            RectF::new(dr.x + 0.5, dr.y + 0.5, dr.w - 1.0, dr.h - 1.0),
+            rad,
+            ColorRgba::new(1.0, 1.0, 1.0, if pressed { 0.48 } else if hovered { 0.34 } else { 0.18 }),
+            ColorRgba::new(1.0, 1.0, 1.0, 0.04),
+            0.85,
+        );
+    }
+    dr
+}
+
+fn draw_sun_icon(p: &WidgetPainter<'_>, cx: f32, cy: f32, r: f32, col: ColorRgba) {
+    p.stroke_circle(cx, cy, r, col, 1.3);
+    for i in 0..8 {
+        let a = (i as f32 * 45.0).to_radians();
+        p.draw_line(
+            cx + a.cos() * (r + 2.0),
+            cy + a.sin() * (r + 2.0),
+            cx + a.cos() * (r + 3.8),
+            cy + a.sin() * (r + 3.8),
+            col,
+            1.2,
         );
     }
 }
 
+pub fn cp_control_at(px: f32, py: f32) -> Option<u8> {
+    if RectF::new(12.0, 12.0, 154.0, 66.0).contains(px, py) {
+        return Some(0);
+    }
+    if RectF::new(12.0, 90.0, 66.0, 66.0).contains(px, py) {
+        return Some(1);
+    }
+    if RectF::new(100.0, 90.0, 66.0, 66.0).contains(px, py) {
+        return Some(2);
+    }
+    if RectF::new(186.0, 114.0, 44.0, 40.0).contains(px, py) {
+        return Some(3);
+    }
+    if RectF::new(233.0, 114.0, 44.0, 40.0).contains(px, py) {
+        return Some(4);
+    }
+    if RectF::new(280.0, 114.0, 44.0, 40.0).contains(px, py) {
+        return Some(5);
+    }
+    if RectF::new(12.0, 168.0, 154.0, 66.0).contains(px, py) {
+        return Some(6);
+    }
+    if RectF::new(178.0, 168.0, 66.0, 66.0).contains(px, py) {
+        return Some(7);
+    }
+    if RectF::new(266.0, 168.0, 66.0, 66.0).contains(px, py) {
+        return Some(8);
+    }
+    if RectF::new(14.0, 348.0, 36.0, 36.0).contains(px, py) {
+        return Some(9);
+    }
+    if RectF::new(292.0, 346.0, 38.0, 38.0).contains(px, py) {
+        return Some(10);
+    }
+    if RectF::new(12.0, 402.0, 154.0, 62.0).contains(px, py) {
+        return Some(11);
+    }
+    if RectF::new(178.0, 402.0, 154.0, 62.0).contains(px, py) {
+        return Some(12);
+    }
+    let circ_y = 476.0;
+    let circ_d = 64.0;
+    let circ_gap = 21.33;
+    for i in 0..4u8 {
+        let cx_x = 12.0 + i as f32 * (circ_d + circ_gap);
+        if RectF::new(cx_x, circ_y, circ_d, circ_d).contains(px, py) {
+            return Some(13 + i);
+        }
+    }
+    None
+}
+
 fn draw_control_panel_popover(p: &WidgetPainter<'_>, state: &DockState, _w: f32, _h: f32) {
     let white = ColorRgba::hex_rgb(0xFFFFFF, 0.97);
-    let muted = ColorRgba::hex_rgb(0xE2E8F0, 0.80);
+    let muted = ColorRgba::hex_rgb(0xCBD5E1, 0.78);
     let blue = ColorRgba::hex_rgb(0x0A84FF, 1.0);
+    let purple = ColorRgba::hex_rgb(0x8B5CF6, 1.0);
+    let hov = |id: u8| state.cp_hovered == Some(id);
+    let prs = |id: u8| state.cp_pressed == Some(id);
 
-    // ================= ROW 1 & 2: LEFT (Wi-Fi pill + 2 circles) | RIGHT (Now Playing square) =================
+    // ================= ROW 1 & 2: LEFT (Wi-Fi pill + 2 TRUE 66x66 circles) | RIGHT (Now Playing) =================
 
-    // 1. Wi-Fi wide glass capsule (x=12, y=12, w=160, h=66)
-    let wifi_r = RectF::new(12.0, 12.0, 160.0, 66.0);
-    draw_liquid_pill(p, wifi_r, 33.0, false);
-    let wf_cx = wifi_r.x + 33.0;
-    let wf_cy = wifi_r.y + 33.0;
+    // 0. Wi-Fi wide pill (12, 12, 154x66)
+    let wifi_r = draw_liquid_pill(p, RectF::new(12.0, 12.0, 154.0, 66.0), 33.0, None, hov(0), prs(0));
+    let wf_cx = wifi_r.x + 31.0;
+    let wf_cy = wifi_r.y + wifi_r.h * 0.5;
     p.fill_circle(
         wf_cx,
         wf_cy,
-        22.0,
-        if state.system.wifi_enabled {
-            ColorRgba::hex_rgb(0xFFFFFF, 0.96)
-        } else {
-            ColorRgba::new(1.0, 1.0, 1.0, 0.18)
-        },
+        20.0,
+        if state.system.wifi_enabled { blue } else { ColorRgba::new(1.0, 1.0, 1.0, 0.14) },
     );
-    p.draw_wifi_icon(wf_cx, wf_cy, if state.system.wifi_enabled { blue } else { white });
-    p.draw_text("Wi-Fi", RectF::new(wifi_r.x + 64.0, wifi_r.y + 15.0, 88.0, 18.0), 12.5, true, -1, white);
+    p.draw_wifi_icon(wf_cx, wf_cy, white);
+    p.draw_text("Wi-Fi", RectF::new(wifi_r.x + 58.0, wifi_r.y + 15.0, 88.0, 18.0), 12.0, true, -1, white);
     let ssid = if !state.system.wifi_enabled {
         "Off"
     } else {
@@ -886,178 +974,233 @@ fn draw_control_panel_popover(p: &WidgetPainter<'_>, state: &DockState, _w: f32,
             .map(|n| n.ssid.as_str())
             .unwrap_or("Connected")
     };
-    p.draw_text_regular(ssid, RectF::new(wifi_r.x + 64.0, wifi_r.y + 34.0, 86.0, 16.0), 10.0, -1, muted);
+    p.draw_text_regular(ssid, RectF::new(wifi_r.x + 58.0, wifi_r.y + 34.0, 84.0, 16.0), 10.0, -1, muted);
 
-    // 2. Two big glass circles below Wi-Fi: Bluetooth (left) & Wi-Fi Networks / Hotspot (right)
-    let bt_r = RectF::new(12.0, 90.0, 74.0, 66.0);
-    draw_liquid_pill(p, bt_r, 33.0, state.system.bluetooth_enabled);
-    p.draw_bluetooth_icon(
-        bt_r.x + bt_r.w * 0.5,
-        bt_r.y + bt_r.h * 0.5,
-        if state.system.bluetooth_enabled { blue } else { white },
+    // 1. Bluetooth TRUE 66x66 circle (12, 90)
+    let bt_r = draw_liquid_pill(
+        p,
+        RectF::new(12.0, 90.0, 66.0, 66.0),
+        33.0,
+        if state.system.bluetooth_enabled { Some(blue) } else { None },
+        hov(1),
+        prs(1),
     );
+    p.draw_bluetooth_icon(bt_r.x + bt_r.w * 0.5, bt_r.y + bt_r.h * 0.5, white);
 
-    let net_r = RectF::new(98.0, 90.0, 74.0, 66.0);
-    draw_liquid_pill(p, net_r, 33.0, state.system.wifi_enabled);
+    // 2. Wi-Fi Networks / Hotspot TRUE 66x66 circle (100, 90)
+    let net_r = draw_liquid_pill(
+        p,
+        RectF::new(100.0, 90.0, 66.0, 66.0),
+        33.0,
+        if state.system.wifi_enabled { Some(ColorRgba::hex_rgb(0x2563EB, 1.0)) } else { None },
+        hov(2),
+        prs(2),
+    );
     let ncx = net_r.x + net_r.w * 0.5;
     let ncy = net_r.y + net_r.h * 0.5;
-    let ncol = if state.system.wifi_enabled { blue } else { white };
-    // Concentric AirDrop/Network radar rings
-    p.stroke_circle(ncx, ncy, 13.0, ncol, 1.8);
-    p.stroke_circle(ncx, ncy, 8.0, ncol, 1.8);
-    p.fill_circle(ncx, ncy, 2.8, ncol);
+    p.stroke_circle(ncx, ncy, 12.0, white, 1.7);
+    p.stroke_circle(ncx, ncy, 7.2, white, 1.7);
+    p.fill_circle(ncx, ncy, 2.4, white);
 
-    // 3. Right column: Now Playing Glass Square Card (x=184, y=12, w=156, h=144, radius=28)
-    let med_r = RectF::new(184.0, 12.0, 156.0, 144.0);
-    draw_liquid_pill(p, med_r, 28.0, false);
-    let art_r = RectF::new(med_r.x + 14.0, med_r.y + 14.0, 48.0, 48.0);
+    // Right column: Now Playing Square Card (178, 12, 154x144, r=26)
+    let med_r = draw_liquid_pill(p, RectF::new(178.0, 12.0, 154.0, 144.0), 26.0, None, false, false);
+    let art_r = RectF::new(med_r.x + 14.0, med_r.y + 14.0, 44.0, 44.0);
     if let Some(art) = &state.media.cover {
         p.draw_bitmap_rgba(art_r, art, 1.0);
     } else {
-        p.fill_rounded_rect(art_r, 12.0, ColorRgba::new(1.0, 1.0, 1.0, 0.18));
-        p.draw_text("\u{266B}", art_r, 20.0, true, 0, white);
+        p.fill_rounded_rect(art_r, 11.0, ColorRgba::new(1.0, 1.0, 1.0, 0.14));
+        p.draw_text("\u{266B}", art_r, 18.0, true, 0, white);
     }
     let m_title = if state.media.title.is_empty() { "Not Playing" } else { &state.media.title };
     let m_artist = if state.media.artist.is_empty() { "Windows Media" } else { &state.media.artist };
-    p.draw_text(m_title, RectF::new(med_r.x + 14.0, med_r.y + 68.0, med_r.w - 28.0, 18.0), 12.0, true, -1, white);
-    p.draw_text_regular(m_artist, RectF::new(med_r.x + 14.0, med_r.y + 86.0, med_r.w - 28.0, 16.0), 10.0, -1, muted);
-    let mcy = med_r.bottom() - 22.0;
-    p.draw_media_glyph(0, med_r.x + 36.0, mcy, white);
-    p.draw_media_glyph(if state.media.playing { 2 } else { 1 }, med_r.x + med_r.w * 0.5, mcy, white);
-    p.draw_media_glyph(3, med_r.right() - 36.0, mcy, white);
+    p.draw_text(m_title, RectF::new(med_r.x + 14.0, med_r.y + 66.0, med_r.w - 28.0, 18.0), 11.5, true, -1, white);
+    p.draw_text_regular(m_artist, RectF::new(med_r.x + 14.0, med_r.y + 84.0, med_r.w - 28.0, 15.0), 9.5, -1, muted);
 
-    // ================= ROW 3: Focus/Zen pill + Auto-Hide circle + Customize circle =================
-    let foc_r = RectF::new(12.0, 168.0, 160.0, 64.0);
-    draw_liquid_pill(p, foc_r, 32.0, false);
-    p.fill_circle(foc_r.x + 32.0, foc_r.y + 32.0, 18.0, ColorRgba::new(1.0, 1.0, 1.0, 0.20));
-    p.draw_text("\u{263D}", RectF::new(foc_r.x + 14.0, foc_r.y + 14.0, 36.0, 36.0), 15.0, true, 0, white);
-    p.draw_text("Focus", RectF::new(foc_r.x + 60.0, foc_r.y + 22.0, 90.0, 20.0), 13.0, true, -1, white);
+    let mcy = med_r.bottom() - 23.0;
+    for (idx, (mx, glyph)) in [
+        (med_r.x + 32.0, 0u8),
+        (med_r.x + med_r.w * 0.5, if state.media.playing { 2 } else { 1 }),
+        (med_r.right() - 32.0, 3),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let cid = 3 + idx as u8;
+        let cr = if prs(cid) { 12.5 } else if idx == 1 { 15.5 } else { 13.5 };
+        p.fill_circle(
+            *mx,
+            mcy,
+            cr,
+            ColorRgba::new(1.0, 1.0, 1.0, if prs(cid) { 0.34 } else if hov(cid) { 0.24 } else if idx == 1 { 0.16 } else { 0.08 }),
+        );
+        p.draw_media_glyph(*glyph, *mx, mcy, white);
+    }
 
-    let ah_r = RectF::new(184.0, 168.0, 74.0, 64.0);
-    draw_liquid_pill(p, ah_r, 32.0, state.config.auto_hide);
-    let ah_fg = if state.config.auto_hide { blue } else { white };
-    // Stage Manager / Auto-Hide dock icon
-    p.stroke_rounded_rect(RectF::new(ah_r.x + 28.0, ah_r.y + 22.0, 22.0, 20.0), 4.0, ah_fg, 1.7);
-    p.fill_rounded_rect(RectF::new(ah_r.x + 21.0, ah_r.y + 24.0, 4.0, 4.0), 1.5, ah_fg);
-    p.fill_rounded_rect(RectF::new(ah_r.x + 21.0, ah_r.y + 30.0, 4.0, 4.0), 1.5, ah_fg);
-    p.fill_rounded_rect(RectF::new(ah_r.x + 21.0, ah_r.y + 36.0, 4.0, 4.0), 1.5, ah_fg);
+    // ================= ROW 3: Focus/Zen Pill + Auto-Hide Circle + Customize Circle =================
+    let foc_r = draw_liquid_pill(
+        p,
+        RectF::new(12.0, 168.0, 154.0, 66.0),
+        33.0,
+        if state.desktop_zen { Some(purple) } else { None },
+        hov(6),
+        prs(6),
+    );
+    p.fill_circle(
+        foc_r.x + 31.0,
+        foc_r.y + foc_r.h * 0.5,
+        19.0,
+        if state.desktop_zen {
+            ColorRgba::new(1.0, 1.0, 1.0, 0.24)
+        } else {
+            purple.with_alpha(0.32)
+        },
+    );
+    p.draw_text("\u{263D}", RectF::new(foc_r.x + 12.0, foc_r.y + 14.0, 38.0, 38.0), 15.0, true, 0, white);
+    p.draw_text("Focus", RectF::new(foc_r.x + 58.0, foc_r.y + 15.0, 86.0, 18.0), 12.0, true, -1, white);
+    p.draw_text_regular(
+        if state.desktop_zen { "Zen On" } else { "Off" },
+        RectF::new(foc_r.x + 58.0, foc_r.y + 34.0, 86.0, 16.0),
+        10.0,
+        -1,
+        if state.desktop_zen { white } else { muted },
+    );
 
-    let cust_r = RectF::new(266.0, 168.0, 74.0, 64.0);
-    draw_liquid_pill(p, cust_r, 32.0, false);
-    // Overlapping windows icon (Customize Pane)
-    p.stroke_rounded_rect(RectF::new(cust_r.x + 22.0, cust_r.y + 21.0, 18.0, 14.0), 3.0, white, 1.6);
-    p.stroke_rounded_rect(RectF::new(cust_r.x + 30.0, cust_r.y + 27.0, 18.0, 14.0), 3.0, white, 1.6);
+    let ah_r = draw_liquid_pill(
+        p,
+        RectF::new(178.0, 168.0, 66.0, 66.0),
+        33.0,
+        if state.config.auto_hide { Some(blue) } else { None },
+        hov(7),
+        prs(7),
+    );
+    let ah_cx = ah_r.x + ah_r.w * 0.5;
+    let ah_cy = ah_r.y + ah_r.h * 0.5;
+    p.stroke_rounded_rect(RectF::new(ah_cx - 6.0, ah_cy - 9.0, 19.0, 18.0), 4.0, white, 1.7);
+    p.fill_rounded_rect(RectF::new(ah_cx - 13.0, ah_cy - 7.0, 4.0, 4.0), 1.5, white);
+    p.fill_rounded_rect(RectF::new(ah_cx - 13.0, ah_cy - 1.5, 4.0, 4.0), 1.5, white);
+    p.fill_rounded_rect(RectF::new(ah_cx - 13.0, ah_cy + 4.0, 4.0, 4.0), 1.5, white);
+
+    let cust_r = draw_liquid_pill(p, RectF::new(266.0, 168.0, 66.0, 66.0), 33.0, None, hov(8), prs(8));
+    let c_cx = cust_r.x + cust_r.w * 0.5;
+    let c_cy = cust_r.y + cust_r.h * 0.5;
+    p.stroke_rounded_rect(RectF::new(c_cx - 11.0, c_cy - 9.0, 16.0, 13.0), 3.0, white, 1.6);
+    p.stroke_rounded_rect(RectF::new(c_cx - 4.0, c_cy - 3.0, 16.0, 13.0), 3.0, white, 1.6);
 
     // ================= ROW 4: Display Brightness Liquid Glass Capsule =================
-    let br_r = RectF::new(12.0, 244.0, 328.0, 68.0);
-    draw_liquid_pill(p, br_r, 26.0, false);
-    p.draw_text("Display", RectF::new(br_r.x + 18.0, br_r.y + 10.0, 120.0, 18.0), 12.5, true, -1, white);
+    let br_r = draw_liquid_pill(p, RectF::new(12.0, 246.0, 320.0, 66.0), 24.0, None, false, false);
+    p.draw_text("Display", RectF::new(br_r.x + 16.0, br_r.y + 9.0, 120.0, 18.0), 12.0, true, -1, white);
     p.draw_text_regular(
         &format!("{}%", state.system.brightness_percent),
-        RectF::new(br_r.right() - 60.0, br_r.y + 10.0, 42.0, 18.0),
-        11.0,
+        RectF::new(br_r.right() - 56.0, br_r.y + 9.0, 40.0, 18.0),
+        10.5,
         1,
         muted,
     );
-    // Small sun left, bright sun right
-    p.stroke_circle(br_r.x + 24.0, br_r.y + 45.0, 4.0, muted, 1.3);
-    p.stroke_circle(br_r.right() - 24.0, br_r.y + 45.0, 5.5, white, 1.5);
-    let br_bar = RectF::new(br_r.x + 40.0, br_r.y + 41.0, br_r.w - 80.0, 8.0);
-    p.fill_rounded_rect(br_bar, 4.0, ColorRgba::new(0.0, 0.0, 0.0, 0.25));
+    draw_sun_icon(p, br_r.x + 22.0, br_r.y + 44.0, 3.0, muted);
+    draw_sun_icon(p, br_r.right() - 22.0, br_r.y + 44.0, 4.2, white);
+    let br_bar = RectF::new(br_r.x + 38.0, br_r.y + 39.0, br_r.w - 76.0, 10.0);
+    p.fill_rounded_rect(br_bar, 5.0, ColorRgba::new(0.0, 0.0, 0.0, 0.42));
     let br_ratio = (state.system.brightness_percent as f32 / 100.0).clamp(0.0, 1.0);
-    let br_fw = (br_bar.w * br_ratio).max(8.0);
-    p.fill_rounded_rect(RectF::new(br_bar.x, br_bar.y, br_fw, br_bar.h), 4.0, ColorRgba::new(1.0, 1.0, 1.0, 0.72));
-    // Signature macOS Tahoe wide white pill thumb (44x22)
-    let br_tx = (br_bar.x + br_bar.w * br_ratio - 22.0).clamp(br_bar.x - 4.0, br_bar.right() - 40.0);
-    p.fill_rounded_rect(RectF::new(br_tx, br_bar.y - 7.0, 44.0, 22.0), 11.0, ColorRgba::hex_rgb(0xFFFFFF, 0.98));
+    let br_fw = (br_bar.w * br_ratio).max(10.0);
+    p.fill_rounded_rect_vgrad(
+        RectF::new(br_bar.x, br_bar.y, br_fw, br_bar.h),
+        5.0,
+        ColorRgba::hex_rgb(0xFFFFFF, 0.94),
+        ColorRgba::hex_rgb(0xD8E4F2, 0.88),
+    );
+    let br_tx = (br_bar.x + br_bar.w * br_ratio - 18.0).clamp(br_bar.x - 2.0, br_bar.right() - 34.0);
+    p.fill_rounded_rect(RectF::new(br_tx, br_bar.y - 5.0, 36.0, 20.0), 10.0, ColorRgba::hex_rgb(0xFFFFFF, 0.98));
 
     // ================= ROW 5: Sound Volume Liquid Glass Capsule =================
-    let vol_r = RectF::new(12.0, 324.0, 328.0, 68.0);
-    draw_liquid_pill(p, vol_r, 26.0, false);
-    p.draw_text("Sound", RectF::new(vol_r.x + 18.0, vol_r.y + 10.0, 120.0, 18.0), 12.5, true, -1, white);
+    let vol_r = draw_liquid_pill(p, RectF::new(12.0, 324.0, 320.0, 66.0), 24.0, None, false, false);
+    p.draw_text("Sound", RectF::new(vol_r.x + 16.0, vol_r.y + 9.0, 120.0, 18.0), 12.0, true, -1, white);
     let vol_txt = if state.media.muted {
         "Muted".to_string()
     } else {
         format!("{}%", state.media.volume_percent)
     };
-    p.draw_text_regular(&vol_txt, RectF::new(vol_r.right() - 96.0, vol_r.y + 10.0, 50.0, 18.0), 11.0, 1, muted);
-    p.draw_speaker_icon(vol_r.x + 24.0, vol_r.y + 45.0, state.media.muted, white);
-
-    let vol_bar = RectF::new(vol_r.x + 40.0, vol_r.y + 41.0, vol_r.w - 108.0, 8.0);
-    p.fill_rounded_rect(vol_bar, 4.0, ColorRgba::new(0.0, 0.0, 0.0, 0.25));
-    let vol_ratio = (state.media.volume_percent as f32 / 100.0).clamp(0.0, 1.0);
-    let vol_fw = (vol_bar.w * vol_ratio).max(8.0);
-    p.fill_rounded_rect(
-        RectF::new(vol_bar.x, vol_bar.y, vol_fw, vol_bar.h),
-        4.0,
-        if state.media.muted { ColorRgba::new(1.0, 1.0, 1.0, 0.30) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.78) },
-    );
-    let vol_tx = (vol_bar.x + vol_bar.w * vol_ratio - 22.0).clamp(vol_bar.x - 4.0, vol_bar.right() - 40.0);
-    p.fill_rounded_rect(RectF::new(vol_tx, vol_bar.y - 7.0, 44.0, 22.0), 11.0, ColorRgba::hex_rgb(0xFFFFFF, 0.98));
-
-    // AirPlay / Audio Output circle button on the right of Sound card
-    let air_cx = vol_r.right() - 26.0;
-    let air_cy = vol_r.y + 45.0;
-    p.fill_circle(air_cx, air_cy, 15.0, ColorRgba::new(1.0, 1.0, 1.0, 0.16));
-    p.stroke_circle(air_cx, air_cy - 1.0, 6.5, white, 1.4);
-    p.fill_polygon(&[(air_cx, air_cy + 1.0), (air_cx - 4.5, air_cy + 6.5), (air_cx + 4.5, air_cy + 6.5)], white);
-
-    // ================= ROW 6: Two Medium Pills (Glass Theme + Settings) =================
-    let th_r = RectF::new(12.0, 404.0, 158.0, 64.0);
-    draw_liquid_pill(p, th_r, 32.0, false);
-    p.stroke_circle(th_r.x + 32.0, th_r.y + 32.0, 10.5, white, 1.8);
-    p.fill_circle(th_r.x + 32.0, th_r.y + 32.0, 5.0, white);
-    p.draw_text("Theme", RectF::new(th_r.x + 54.0, th_r.y + 15.0, 94.0, 16.0), 12.0, true, -1, white);
-    p.draw_text_regular(state.config.theme.display_name(), RectF::new(th_r.x + 54.0, th_r.y + 32.0, 94.0, 16.0), 10.0, -1, muted);
-
-    let set_r = RectF::new(182.0, 404.0, 158.0, 64.0);
-    draw_liquid_pill(p, set_r, 32.0, false);
-    // Waveform / Settings bars icon
-    for (i, bh) in [10.0, 18.0, 14.0, 20.0, 10.0].iter().enumerate() {
-        let bx = set_r.x + 22.0 + i as f32 * 5.0;
-        p.fill_rounded_rect(RectF::new(bx, set_r.y + 32.0 - bh * 0.5, 2.5, *bh), 1.2, white);
+    p.draw_text_regular(&vol_txt, RectF::new(vol_r.right() - 90.0, vol_r.y + 9.0, 44.0, 18.0), 10.5, 1, muted);
+    if hov(9) || prs(9) {
+        p.fill_circle(vol_r.x + 22.0, vol_r.y + 44.0, 13.0, ColorRgba::new(1.0, 1.0, 1.0, 0.16));
     }
-    p.draw_text("Settings", RectF::new(set_r.x + 56.0, set_r.y + 15.0, 92.0, 16.0), 12.0, true, -1, white);
-    p.draw_text_regular("Windows", RectF::new(set_r.x + 56.0, set_r.y + 32.0, 92.0, 16.0), 10.0, -1, muted);
+    p.draw_speaker_icon(vol_r.x + 22.0, vol_r.y + 44.0, state.media.muted, white);
 
-    // ================= ROW 7: Four Round Glass Utility Circles =================
-    // 1. Timer/Pomodoro | 2. Calculator | 3. Lock PC | 4. Screenshot
-    let circ_y = 480.0;
-    let circ_d = 68.0;
-    let circ_gap = 18.6;
-    for i in 0..4usize {
+    let vol_bar = RectF::new(vol_r.x + 38.0, vol_r.y + 39.0, vol_r.w - 104.0, 10.0);
+    p.fill_rounded_rect(vol_bar, 5.0, ColorRgba::new(0.0, 0.0, 0.0, 0.42));
+    let vol_ratio = (state.media.volume_percent as f32 / 100.0).clamp(0.0, 1.0);
+    let vol_fw = (vol_bar.w * vol_ratio).max(10.0);
+    if state.media.muted {
+        p.fill_rounded_rect(RectF::new(vol_bar.x, vol_bar.y, vol_fw, vol_bar.h), 5.0, ColorRgba::new(1.0, 1.0, 1.0, 0.28));
+    } else {
+        p.fill_rounded_rect_vgrad(
+            RectF::new(vol_bar.x, vol_bar.y, vol_fw, vol_bar.h),
+            5.0,
+            ColorRgba::hex_rgb(0x47A8FF, 0.98),
+            ColorRgba::hex_rgb(0x0A78FF, 0.98),
+        );
+    }
+    let vol_tx = (vol_bar.x + vol_bar.w * vol_ratio - 18.0).clamp(vol_bar.x - 2.0, vol_bar.right() - 34.0);
+    p.fill_rounded_rect(RectF::new(vol_tx, vol_bar.y - 5.0, 36.0, 20.0), 10.0, ColorRgba::hex_rgb(0xFFFFFF, 0.98));
+
+    let air_cx = vol_r.right() - 26.0;
+    let air_cy = vol_r.y + 44.0;
+    p.fill_circle(
+        air_cx,
+        air_cy,
+        if prs(10) { 13.0 } else { 14.5 },
+        ColorRgba::new(1.0, 1.0, 1.0, if prs(10) { 0.30 } else if hov(10) { 0.22 } else { 0.12 }),
+    );
+    p.stroke_circle(air_cx, air_cy - 1.0, 6.0, white, 1.4);
+    p.fill_polygon(&[(air_cx, air_cy + 1.0), (air_cx - 4.2, air_cy + 6.0), (air_cx + 4.2, air_cy + 6.0)], white);
+
+    // ================= ROW 6: Theme Pill + Settings Pill =================
+    let th_r = draw_liquid_pill(p, RectF::new(12.0, 402.0, 154.0, 62.0), 31.0, None, hov(11), prs(11));
+    p.stroke_circle(th_r.x + 30.0, th_r.y + th_r.h * 0.5, 10.0, white, 1.7);
+    p.fill_circle(th_r.x + 30.0, th_r.y + th_r.h * 0.5, 4.5, white);
+    p.draw_text("Theme", RectF::new(th_r.x + 52.0, th_r.y + 14.0, 92.0, 16.0), 12.0, true, -1, white);
+    p.draw_text_regular(state.config.theme.display_name(), RectF::new(th_r.x + 52.0, th_r.y + 31.0, 92.0, 16.0), 10.0, -1, muted);
+
+    let set_r = draw_liquid_pill(p, RectF::new(178.0, 402.0, 154.0, 62.0), 31.0, None, hov(12), prs(12));
+    for (i, bh) in [9.0, 17.0, 13.0, 19.0, 9.0].iter().enumerate() {
+        let bx = set_r.x + 20.0 + i as f32 * 4.8;
+        p.fill_rounded_rect(RectF::new(bx, set_r.y + set_r.h * 0.5 - bh * 0.5, 2.3, *bh), 1.1, white);
+    }
+    p.draw_text("Settings", RectF::new(set_r.x + 54.0, set_r.y + 14.0, 90.0, 16.0), 12.0, true, -1, white);
+    p.draw_text_regular("Windows", RectF::new(set_r.x + 54.0, set_r.y + 31.0, 90.0, 16.0), 10.0, -1, muted);
+
+    // ================= ROW 7: Four TRUE 64x64 Utility Circles =================
+    let circ_y = 476.0;
+    let circ_d = 64.0;
+    let circ_gap = 21.33;
+    for i in 0..4u8 {
         let cx_x = 12.0 + i as f32 * (circ_d + circ_gap);
-        let cr = RectF::new(cx_x, circ_y, circ_d, circ_d);
-        draw_liquid_pill(p, cr, circ_d * 0.5, false);
+        let cid = 13 + i;
+        let cr = draw_liquid_pill(p, RectF::new(cx_x, circ_y, circ_d, circ_d), 32.0, None, hov(cid), prs(cid));
         let cx = cr.x + cr.w * 0.5;
         let cy = cr.y + cr.h * 0.5;
         match i {
             0 => {
-                // Stopwatch / Timer icon
-                p.stroke_circle(cx, cy + 2.0, 11.0, white, 1.8);
-                p.draw_line(cx, cy + 2.0, cx + 4.5, cy - 3.5, white, 1.8);
-                p.draw_line(cx - 3.5, cy - 11.5, cx + 3.5, cy - 11.5, white, 1.8);
+                p.stroke_circle(cx, cy + 2.0, 10.5, white, 1.7);
+                p.draw_line(cx, cy + 2.0, cx + 4.2, cy - 3.2, white, 1.7);
+                p.draw_line(cx - 3.5, cy - 11.0, cx + 3.5, cy - 11.0, white, 1.7);
             }
             1 => {
-                // Calculator icon
-                p.stroke_rounded_rect(RectF::new(cx - 9.0, cy - 11.0, 18.0, 22.0), 3.5, white, 1.7);
-                p.fill_rounded_rect(RectF::new(cx - 5.5, cy - 7.5, 11.0, 4.0), 1.0, white);
+                p.stroke_rounded_rect(RectF::new(cx - 8.5, cy - 10.5, 17.0, 21.0), 3.5, white, 1.6);
+                p.fill_rounded_rect(RectF::new(cx - 5.2, cy - 7.0, 10.4, 3.8), 1.0, white);
                 for gy in 0..2 {
                     for gx in 0..3 {
-                        p.fill_circle(cx - 4.0 + gx as f32 * 4.0, cy + 1.0 + gy as f32 * 4.5, 1.3, white);
+                        p.fill_circle(cx - 3.8 + gx as f32 * 3.8, cy + 1.0 + gy as f32 * 4.2, 1.2, white);
                     }
                 }
             }
             2 => {
-                // Lock PC icon
-                p.stroke_rounded_rect(RectF::new(cx - 9.0, cy - 1.0, 18.0, 13.0), 3.5, white, 1.7);
-                p.stroke_circle(cx, cy - 5.0, 5.5, white, 1.7);
-                p.fill_circle(cx, cy + 5.0, 2.0, white);
+                p.stroke_rounded_rect(RectF::new(cx - 8.5, cy - 1.0, 17.0, 12.0), 3.2, white, 1.6);
+                p.stroke_circle(cx, cy - 4.8, 5.2, white, 1.6);
+                p.fill_circle(cx, cy + 4.8, 1.9, white);
             }
             _ => {
-                // Screenshot / Snipping Tool viewfinder icon
-                p.stroke_rounded_rect(RectF::new(cx - 11.0, cy - 8.5, 22.0, 17.0), 4.0, white, 1.7);
-                p.stroke_circle(cx, cy, 4.2, white, 1.7);
+                p.stroke_rounded_rect(RectF::new(cx - 10.5, cy - 8.0, 21.0, 16.0), 4.0, white, 1.6);
+                p.stroke_circle(cx, cy, 4.0, white, 1.6);
             }
         }
     }
@@ -1152,70 +1295,61 @@ pub fn popover_hit_test(state: &DockState, kind: &PopoverKind, px: f32, py: f32)
             }
         }
         PopoverKind::ControlPanel => {
-            // Wi-Fi wide pill: left circle toggles Wi-Fi, right area opens Wi-Fi networks
-            if RectF::new(12.0, 12.0, 58.0, 66.0).contains(px, py) {
+            if RectF::new(12.0, 12.0, 54.0, 66.0).contains(px, py) {
                 return PopoverHit::WifiToggleRadio;
             }
-            if RectF::new(70.0, 12.0, 102.0, 66.0).contains(px, py) {
+            if RectF::new(66.0, 12.0, 100.0, 66.0).contains(px, py) {
                 return PopoverHit::CpOpenWifi;
             }
-            // Bluetooth circle & Wi-Fi Networks circle
-            if RectF::new(12.0, 90.0, 74.0, 66.0).contains(px, py) {
+            if RectF::new(12.0, 90.0, 66.0, 66.0).contains(px, py) {
                 return PopoverHit::BtToggleRadio;
             }
-            if RectF::new(98.0, 90.0, 74.0, 66.0).contains(px, py) {
+            if RectF::new(100.0, 90.0, 66.0, 66.0).contains(px, py) {
                 return PopoverHit::CpOpenWifi;
             }
-            // Now Playing square media buttons
-            let med_r = RectF::new(184.0, 12.0, 156.0, 144.0);
-            if RectF::new(med_r.x + 12.0, med_r.bottom() - 42.0, 44.0, 40.0).contains(px, py) {
+            if RectF::new(186.0, 114.0, 44.0, 40.0).contains(px, py) {
                 return PopoverHit::CpMediaPrev;
             }
-            if RectF::new(med_r.x + 56.0, med_r.bottom() - 42.0, 44.0, 40.0).contains(px, py) {
+            if RectF::new(233.0, 114.0, 44.0, 40.0).contains(px, py) {
                 return PopoverHit::CpMediaPlayPause;
             }
-            if RectF::new(med_r.x + 100.0, med_r.bottom() - 42.0, 44.0, 40.0).contains(px, py) {
+            if RectF::new(280.0, 114.0, 44.0, 40.0).contains(px, py) {
                 return PopoverHit::CpMediaNext;
             }
-            // Row 3: Focus/Zen | Auto-Hide | Customize
-            if RectF::new(12.0, 168.0, 160.0, 64.0).contains(px, py) {
+            if RectF::new(12.0, 168.0, 154.0, 66.0).contains(px, py) {
                 return PopoverHit::CpToggleZen;
             }
-            if RectF::new(184.0, 168.0, 74.0, 64.0).contains(px, py) {
+            if RectF::new(178.0, 168.0, 66.0, 66.0).contains(px, py) {
                 return PopoverHit::CpToggleAutoHide;
             }
-            if RectF::new(266.0, 168.0, 74.0, 64.0).contains(px, py) {
+            if RectF::new(266.0, 168.0, 66.0, 66.0).contains(px, py) {
                 return PopoverHit::CpOpenCustomizer;
             }
-            // Row 4: Display Brightness slider (generous vertical hit area for smooth click/drag)
-            let br_bar = RectF::new(52.0, 270.0, 248.0, 38.0);
+            let br_bar = RectF::new(50.0, 272.0, 244.0, 36.0);
             if br_bar.contains(px, py) {
                 let pct = (((px - br_bar.x) / br_bar.w).clamp(0.0, 1.0) * 100.0).round() as u8;
                 return PopoverHit::CpBrightness(pct);
             }
-            // Row 5: Sound mute icon, Volume slider, AirPlay/Audio Output circle
-            if RectF::new(12.0, 348.0, 40.0, 40.0).contains(px, py) {
+            if RectF::new(14.0, 348.0, 36.0, 36.0).contains(px, py) {
                 return PopoverHit::CpToggleMute;
             }
-            if RectF::new(294.0, 348.0, 46.0, 40.0).contains(px, py) {
+            if RectF::new(292.0, 346.0, 38.0, 38.0).contains(px, py) {
                 return PopoverHit::CpOpenAudio;
             }
-            let vol_bar = RectF::new(52.0, 350.0, 220.0, 38.0);
+            let vol_bar = RectF::new(50.0, 350.0, 216.0, 36.0);
             if vol_bar.contains(px, py) {
                 let pct = (((px - vol_bar.x) / vol_bar.w).clamp(0.0, 1.0) * 100.0).round() as u8;
                 return PopoverHit::CpVolume(pct);
             }
-            // Row 6: Glass Theme pill | Settings pill
-            if RectF::new(12.0, 404.0, 158.0, 64.0).contains(px, py) {
+            if RectF::new(12.0, 402.0, 154.0, 62.0).contains(px, py) {
                 return PopoverHit::CpCycleTheme;
             }
-            if RectF::new(182.0, 404.0, 158.0, 64.0).contains(px, py) {
+            if RectF::new(178.0, 402.0, 154.0, 62.0).contains(px, py) {
                 return PopoverHit::CpOpenSettings;
             }
-            // Row 7: 4 round utility circles (Timer, Calc, Lock, Screenshot)
-            let circ_y = 480.0;
-            let circ_d = 68.0;
-            let circ_gap = 18.6;
+            let circ_y = 476.0;
+            let circ_d = 64.0;
+            let circ_gap = 21.33;
             for i in 0..4usize {
                 let cx_x = 12.0 + i as f32 * (circ_d + circ_gap);
                 if RectF::new(cx_x, circ_y, circ_d, circ_d).contains(px, py) {

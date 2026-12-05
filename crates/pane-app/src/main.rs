@@ -20,7 +20,7 @@ use pane_ui::island_renderer::{
     island_hit_test, render_island, IslandHit, ISLAND_WIN_H, ISLAND_WIN_W,
 };
 use pane_ui::popover_renderer::{
-    popover_hit_test, popover_size, render_popover, start_hover_index, PopoverHit,
+    cp_control_at, popover_hit_test, popover_size, render_popover, start_hover_index, PopoverHit,
 };
 use pane_ui::preview_renderer::{
     preview_hit_test, render_preview, PreviewHit, PREVIEW_H, PREVIEW_VP_H, PREVIEW_VP_W,
@@ -928,6 +928,9 @@ impl AppRuntime {
             }
             PopoverKind::ControlPanel => {
                 self.state.power_armed = None;
+                self.state.cp_hovered = None;
+                self.state.cp_pressed = None;
+                self.state.desktop_zen = self.desktop_cfg.zen_mode;
                 if self.state.wifi_networks.is_empty() {
                     let _ = self.worker.cmd_tx.send(WorkerCommand::ScanWifi);
                 }
@@ -981,6 +984,8 @@ impl AppRuntime {
         self.state.active_popover = None;
         self.state.calendar_input_active = false;
         self.state.power_armed = None;
+        self.state.cp_hovered = None;
+        self.state.cp_pressed = None;
         self.popover_slider_drag = None;
         unsafe {
             let _ = ShowWindow(self.popover_hwnd, SW_HIDE);
@@ -2147,7 +2152,14 @@ unsafe extern "system" fn popover_wnd_proc(
                             rt.render_popover_window();
                             rt.render_dock_fast();
                         }
-                        _ => {}
+                        _ => {
+                            // Tactile press-down squish (0.93x) on any Control Panel pill/circle
+                            let pressed = cp_control_at(px, py);
+                            if pressed != rt.state.cp_pressed {
+                                rt.state.cp_pressed = pressed;
+                                rt.render_popover_window();
+                            }
+                        }
                     }
                 }
                 handled = true;
@@ -2157,6 +2169,9 @@ unsafe extern "system" fn popover_wnd_proc(
                     let _ = ReleaseCapture();
                     handled = true;
                     return;
+                }
+                if rt.state.cp_pressed.take().is_some() {
+                    rt.render_popover_window();
                 }
                 let px = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
@@ -2286,6 +2301,7 @@ unsafe extern "system" fn popover_wnd_proc(
                         }
                         PopoverHit::CpToggleZen => {
                             rt.desktop_cfg.zen_mode = !rt.desktop_cfg.zen_mode;
+                            rt.state.desktop_zen = rt.desktop_cfg.zen_mode;
                             let _ = rt.desktop_cfg.save_atomic();
                             rt.render_desktop_window();
                             rt.render_popover_window();
@@ -2407,7 +2423,7 @@ unsafe extern "system" fn popover_wnd_proc(
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
                 if let Some(which) = rt.popover_slider_drag {
                     if which == 0 {
-                        let pct = (((px - 52.0) / 248.0).clamp(0.0, 1.0) * 100.0).round() as u8;
+                        let pct = (((px - 50.0) / 244.0).clamp(0.0, 1.0) * 100.0).round() as u8;
                         if pct != rt.state.system.brightness_percent {
                             rt.state.system.brightness_percent = pct;
                             let _ = rt.worker.cmd_tx.send(WorkerCommand::SetBrightness(pct));
@@ -2415,7 +2431,7 @@ unsafe extern "system" fn popover_wnd_proc(
                             rt.render_dock_fast();
                         }
                     } else if which == 1 {
-                        let pct = (((px - 52.0) / 220.0).clamp(0.0, 1.0) * 100.0).round() as u8;
+                        let pct = (((px - 50.0) / 216.0).clamp(0.0, 1.0) * 100.0).round() as u8;
                         if pct != rt.state.media.volume_percent || rt.state.media.muted {
                             rt.state.media.volume_percent = pct;
                             rt.state.media.muted = false;
@@ -2427,6 +2443,19 @@ unsafe extern "system" fn popover_wnd_proc(
                             rt.render_dock_fast();
                         }
                     }
+                } else if matches!(rt.state.active_popover, Some(PopoverKind::ControlPanel)) {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                    let hov = cp_control_at(px, py);
+                    if hov != rt.state.cp_hovered {
+                        rt.state.cp_hovered = hov;
+                        rt.render_popover_window();
+                    }
                 } else if matches!(rt.state.active_popover, Some(PopoverKind::Start)) {
                     let hov = start_hover_index(&rt.state, px, py);
                     if hov != rt.state.start_hovered {
@@ -2436,6 +2465,12 @@ unsafe extern "system" fn popover_wnd_proc(
                         }
                         rt.render_popover_window();
                     }
+                }
+                handled = true;
+            }
+            WM_MOUSELEAVE => {
+                if rt.state.cp_hovered.take().is_some() || rt.state.cp_pressed.take().is_some() {
+                    rt.render_popover_window();
                 }
                 handled = true;
             }
