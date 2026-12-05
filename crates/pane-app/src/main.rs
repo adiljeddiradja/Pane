@@ -12,7 +12,8 @@ use pane_core::{
 };
 use pane_render::{DCompSurface, GlassPipeline, GpuDevice};
 use pane_ui::customizer_renderer::{
-    customizer_hit_test, render_customizer, CustomizerHit, CITIES, CUSTOMIZER_H, CUSTOMIZER_W,
+    city_page_count, customizer_hit_test, render_customizer, CustomizerHit, CITIES,
+    CITIES_PER_PAGE, CUSTOMIZER_H, CUSTOMIZER_W,
 };
 use pane_ui::desktop_renderer::{desktop_hit_test, render_desktop_layer, DesktopHit};
 use pane_ui::dock_renderer::render_dock;
@@ -108,6 +109,7 @@ struct AppRuntime {
     desktop_sticky_focus: bool,
     desktop_drag: Option<(usize, f32, f32)>,
     customizer_tab: u8,
+    city_page: usize,
     taskbar_guard: TaskbarGuard,
     _tray: TrayIcon,
     _hotkeys: HotkeyManager,
@@ -399,6 +401,7 @@ fn main() {
         desktop_sticky_focus: false,
         desktop_drag: None,
         customizer_tab: 0,
+        city_page: 0,
         taskbar_guard,
         _tray: tray,
         _hotkeys: hotkeys,
@@ -852,6 +855,12 @@ impl AppRuntime {
     fn open_customizer(&mut self) {
         self.state.customizer_open = true;
         self.state.edit_mode = true;
+        if let Some(idx) = CITIES
+            .iter()
+            .position(|(c, _, _)| c.eq_ignore_ascii_case(&self.state.config.weather_city))
+        {
+            self.city_page = idx / CITIES_PER_PAGE;
+        }
         self.state.animations.dock_slide.set_target(0.0);
         let scale = self.monitor.scale_factor();
         let w = (CUSTOMIZER_W * scale) as i32;
@@ -895,6 +904,7 @@ impl AppRuntime {
                 &self.state,
                 &self.desktop_cfg,
                 self.customizer_tab,
+                self.city_page,
             );
         }
     }
@@ -1963,7 +1973,7 @@ unsafe extern "system" fn customizer_wnd_proc(
             WM_LBUTTONUP => {
                 let px = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
-                match customizer_hit_test(&rt.state, rt.customizer_tab, px, py) {
+                match customizer_hit_test(&rt.state, rt.customizer_tab, rt.city_page, px, py) {
                     CustomizerHit::Close => rt.close_customizer(),
                     CustomizerHit::SelectTab(t) => {
                         rt.customizer_tab = t;
@@ -2080,8 +2090,23 @@ unsafe extern "system" fn customizer_wnd_proc(
                             let _ = rt.state.config.save_atomic();
                             let _ = rt.worker.cmd_tx.send(WorkerCommand::RefreshWeather { lat, lon });
                             rt.relayout_and_render();
+                            rt.render_desktop_window();
                             rt.render_customizer_window();
                         }
+                    }
+                    CustomizerHit::CityPrevPage => {
+                        let pages = city_page_count();
+                        rt.city_page = if rt.city_page == 0 {
+                            pages.saturating_sub(1)
+                        } else {
+                            rt.city_page - 1
+                        };
+                        rt.render_customizer_window();
+                    }
+                    CustomizerHit::CityNextPage => {
+                        let pages = city_page_count();
+                        rt.city_page = (rt.city_page + 1) % pages.max(1);
+                        rt.render_customizer_window();
                     }
                     CustomizerHit::None => {}
                 }
