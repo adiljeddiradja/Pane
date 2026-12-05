@@ -7,8 +7,8 @@ use chrono::{Datelike, Local, Timelike};
 use pane_core::{
     AppConfig, CalendarEvent, ClockStyle, DesktopWidgetKind, DesktopWidgetStyle,
     DesktopWidgetsConfig, DockEdge, DockLayout, DockSize, DockState, DockTheme, DragPayload,
-    DragState, FullscreenBehavior, HitTarget, PinnedApp, PopoverKind, TaskbarMode, ThemeTokens,
-    WidgetPlacement, WidgetScale,
+    DragState, FullscreenBehavior, HitTarget, PetAnim, PetHabitat, PetSize, PetSprite,
+    PetStepInput, PinnedApp, PopoverKind, TaskbarMode, ThemeTokens, WidgetPlacement, WidgetScale,
 };
 use pane_render::{DCompSurface, GlassPipeline, GpuDevice};
 use pane_ui::customizer_renderer::{
@@ -20,6 +20,7 @@ use pane_ui::dock_renderer::render_dock;
 use pane_ui::island_renderer::{
     island_hit_test, render_island, IslandHit, ISLAND_WIN_H, ISLAND_WIN_W,
 };
+use pane_ui::pet_renderer::{pet_sprite_rect, pet_window_dip, render_pet};
 use pane_ui::popover_renderer::{
     cp_control_at, popover_hit_test, popover_size, render_popover, start_hover_index, PopoverHit,
 };
@@ -38,43 +39,53 @@ use pane_win32::hotkey::{HotkeyManager, HOTKEY_ID_OPEN_PICKER, HOTKEY_ID_TOGGLE_
 use pane_win32::monitor::{
     dpi_for_window, enable_per_monitor_dpi_v2, primary_monitor, MonitorMetrics,
 };
-use pane_win32::startmenu::{launch_path, lock_workstation, power_action, reveal_in_explorer};
+use pane_win32::pet_sprite::load_pet_sprite;
+use pane_win32::startmenu::{
+    launch_path, lock_workstation, move_to_recycle_bin, power_action, reveal_in_explorer,
+};
 use pane_win32::startup::{set_launch_at_startup, wait_for_desktop_shell_ready};
 use pane_win32::system_info::open_ms_settings;
 use pane_win32::taskbar::{restore_taskbar_global, TaskbarGuard};
 use pane_win32::tray::{
-    TrayIcon, APP_CMD_CLOSE, APP_CMD_OPEN, APP_CMD_PIN_TOGGLE, CMD_QUIT, CMD_RESTORE_TASKBAR,
-    CMD_SIZE_LARGE, CMD_SIZE_MEDIUM, CMD_SIZE_SMALL, CMD_THEME_BLACK, CMD_THEME_IOS,
-    CMD_THEME_LIQUID, CMD_THEME_MIDNIGHT, CMD_THEME_WHITE, CMD_TOGGLE_AUTOHIDE, CMD_TOGGLE_EDGE,
-    CMD_TOGGLE_HIDE, CMD_TOGGLE_ISLAND, CMD_TOGGLE_STARTUP, CMD_TOGGLE_ZEN, CMD_WIDGETS,
-    DW_CMD_CLK_ANALOG, DW_CMD_CLK_SPLIT, DW_CMD_CLK_STACKED, DW_CMD_HIDE, DW_CMD_LOCK,
-    DW_CMD_SCALE_LG, DW_CMD_SCALE_MD, DW_CMD_SCALE_SM, DW_CMD_SETTINGS, DW_CMD_SNAP,
-    DW_CMD_STYLE_DARK, DW_CMD_STYLE_LIGHT, DW_CMD_STYLE_TYPO, WM_TRAY_CALLBACK,
+    TrayIcon, APP_CMD_CLOSE, APP_CMD_OPEN, APP_CMD_PIN_TOGGLE, CMD_PET_SLEEP, CMD_QUIT,
+    CMD_RESTORE_TASKBAR, CMD_SIZE_LARGE, CMD_SIZE_MEDIUM, CMD_SIZE_SMALL, CMD_THEME_BLACK,
+    CMD_THEME_IOS, CMD_THEME_LIQUID, CMD_THEME_MIDNIGHT, CMD_THEME_WHITE, CMD_TOGGLE_AUTOHIDE,
+    CMD_TOGGLE_EDGE, CMD_TOGGLE_HIDE, CMD_TOGGLE_ISLAND, CMD_TOGGLE_PET, CMD_TOGGLE_STARTUP,
+    CMD_TOGGLE_ZEN, CMD_WIDGETS, DW_CMD_CLK_ANALOG, DW_CMD_CLK_SPLIT, DW_CMD_CLK_STACKED,
+    DW_CMD_HIDE, DW_CMD_LOCK, DW_CMD_SCALE_LG, DW_CMD_SCALE_MD, DW_CMD_SCALE_SM, DW_CMD_SETTINGS,
+    DW_CMD_SNAP, DW_CMD_STYLE_DARK, DW_CMD_STYLE_LIGHT, DW_CMD_STYLE_TYPO, PET_CMD_ANCHOR,
+    PET_CMD_HAB_DOCK, PET_CMD_HAB_FREE, PET_CMD_HAB_ISLAND, PET_CMD_HIDE, PET_CMD_SIZE_LARGE,
+    PET_CMD_SIZE_MINI, PET_CMD_SIZE_NORMAL, PET_CMD_SLEEP, PET_DROP_SHELF, PET_DROP_TRASH,
+    WM_TRAY_CALLBACK,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_LBUTTON,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongW,
-    GetWindowRect, IsIconic, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos,
-    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT,
-    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_CHAR, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow,
+    GetMessageW, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
+    SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS,
+    WM_ACTIVATE, WM_CHAR, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_HOTKEY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER,
+    WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+
+const PANI_PNG: &[u8] = include_bytes!("../../../assets/pani.png");
 
 const TIMER_IDLE_POLL: usize = 1;
 const TIMER_ANIM_TICK: usize = 2;
@@ -108,6 +119,22 @@ struct AppRuntime {
     desktop_cal_month: u32,
     desktop_sticky_focus: bool,
     desktop_drag: Option<(usize, f32, f32)>,
+    pet_hwnd: HWND,
+    pet_surface: Option<DCompSurface>,
+    pet_sprite: Option<PetSprite>,
+    pet_anim: PetAnim,
+    pet_mouse_tracked: bool,
+    pet_hover_head: bool,
+    pet_hover_body: bool,
+    pet_dragging: bool,
+    pet_drag_start: (f32, f32),
+    pet_drag_moved: bool,
+    pet_drag_offset: (f32, f32),
+    pet_last_drag_x: f32,
+    pet_drag_vx: f32,
+    pet_file_hover: bool,
+    pet_last_tick: Instant,
+    pet_last_win_px: u32,
     customizer_tab: u8,
     city_page: usize,
     taskbar_guard: TaskbarGuard,
@@ -132,6 +159,9 @@ thread_local! {
 
 fn main() {
     enable_per_monitor_dpi_v2();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
 
     std::panic::set_hook(Box::new(|info| {
         restore_taskbar_global();
@@ -173,6 +203,7 @@ fn main() {
     register_class(hinstance.into(), w!("PanePreview"), preview_wnd_proc, cursor);
     register_class(hinstance.into(), w!("PaneTransition"), transition_wnd_proc, cursor);
     register_class(hinstance.into(), w!("PaneDesktopLayer"), desktop_wnd_proc, cursor);
+    register_class(hinstance.into(), w!("PanePet"), pet_wnd_proc, cursor);
 
     let Some(dock_hwnd) = create_layered_window(
         hinstance.into(),
@@ -293,6 +324,25 @@ fn main() {
         );
     }
 
+    let pet_win_px = (pet_window_dip(config.pet.size.px()) * dpi_scale).round() as i32;
+    let Some(pet_hwnd) = create_layered_window(
+        hinstance.into(),
+        w!("PanePet"),
+        w!("Pani Companion"),
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
+        monitor.rect.left + monitor.width() / 2 - pet_win_px / 2,
+        monitor.rect.bottom - pet_win_px - 80,
+        pet_win_px,
+        pet_win_px,
+    ) else {
+        return;
+    };
+    exclude_from_peek(pet_hwnd);
+    unsafe {
+        DragAcceptFiles(pet_hwnd, true);
+    }
+    let pet_sprite = load_pet_sprite(PANI_PNG);
+
     // Retry GPU & DirectComposition init up to 6 times during early Windows boot
     let mut gpu_opt = None;
     for _ in 0..6 {
@@ -400,6 +450,22 @@ fn main() {
         desktop_cal_month: now_dt.month(),
         desktop_sticky_focus: false,
         desktop_drag: None,
+        pet_hwnd,
+        pet_surface: None,
+        pet_sprite,
+        pet_anim: PetAnim::new(),
+        pet_mouse_tracked: false,
+        pet_hover_head: false,
+        pet_hover_body: false,
+        pet_dragging: false,
+        pet_drag_start: (0.0, 0.0),
+        pet_drag_moved: false,
+        pet_drag_offset: (0.0, 0.0),
+        pet_last_drag_x: 0.0,
+        pet_drag_vx: 0.0,
+        pet_file_hover: false,
+        pet_last_tick: Instant::now(),
+        pet_last_win_px: 0,
         customizer_tab: 0,
         city_page: 0,
         taskbar_guard,
@@ -422,6 +488,10 @@ fn main() {
     runtime.relayout_and_render();
     runtime.render_island_window();
     runtime.render_desktop_window();
+    runtime.update_pet_frame();
+    if runtime.state.config.pet.enabled && !runtime.state.config.pet.sleep {
+        runtime.ensure_anim_timer(true);
+    }
     unsafe {
         let _ = ShowWindow(dock_hwnd, SW_SHOWNOACTIVATE);
         if runtime.state.config.island_enabled {
@@ -600,6 +670,251 @@ impl AppRuntime {
                 self.desktop_sticky_focus,
                 self.desktop_drag.map(|(i, _, _)| i),
             );
+        }
+    }
+
+    fn is_pet_visible(&self) -> bool {
+        if !self.state.config.pet.enabled
+            || self.state.hidden_by_fullscreen
+            || self.pet_sprite.is_none()
+        {
+            return false;
+        }
+        if self.state.config.pet.habitat == PetHabitat::DockPerch
+            && !self.pet_dragging
+            && (!self.state.is_dock_visible()
+                || (self.dock_click_through && self.state.animations.dock_slide.value >= 0.98))
+        {
+            return false;
+        }
+        true
+    }
+
+    fn update_pet_frame(&mut self) -> bool {
+        if !self.is_pet_visible() {
+            unsafe {
+                let _ = ShowWindow(self.pet_hwnd, SW_HIDE);
+            }
+            self.pet_surface = None;
+            self.pet_last_win_px = 0;
+            return false;
+        }
+
+        let now = Instant::now();
+        let dt = now.duration_since(self.pet_last_tick).as_secs_f32().clamp(0.001, 0.05);
+        self.pet_last_tick = now;
+
+        let scale = self.monitor.scale_factor();
+        let sprite_dip = self.state.config.pet.size.px();
+        let win_dip = pet_window_dip(sprite_dip);
+        let win_px = (win_dip * scale).round() as u32;
+
+        if self.pet_surface.is_none() || self.pet_last_win_px != win_px {
+            self.pet_surface = DCompSurface::new(
+                &self.gpu,
+                self.pet_hwnd,
+                win_px,
+                win_px,
+                self.monitor.dpi as f32,
+            )
+            .ok();
+            self.pet_last_win_px = win_px;
+        }
+
+        let tokens = ThemeTokens::resolve(self.state.config.theme, self.state.config.size);
+        let mut walk_min_x = self.monitor.rect.left as f32 + 64.0;
+        let mut walk_max_x = self.monitor.rect.right as f32 - 64.0;
+
+        if !self.pet_dragging {
+            match self.state.config.pet.habitat {
+                PetHabitat::DockPerch => {
+                    let mut dock_rc = RECT::default();
+                    unsafe {
+                        let _ = GetWindowRect(self.dock_hwnd, &mut dock_rc);
+                    }
+                    let cap_left = dock_rc.left as f32 + self.state.layout.capsule_rect.x * scale;
+                    let cap_w = (self.state.layout.capsule_rect.w * scale).max(160.0);
+                    let margin = (sprite_dip * 0.55 * scale).min(cap_w * 0.35);
+                    walk_min_x = cap_left + margin;
+                    walk_max_x = (cap_left + cap_w - margin).max(walk_min_x + 4.0);
+                    if self.pet_anim.x < walk_min_x - 20.0 || self.pet_anim.x > walk_max_x + 20.0 {
+                        self.pet_anim.x = (walk_min_x + walk_max_x) * 0.5;
+                        self.pet_anim.target_x = self.pet_anim.x;
+                    }
+                    let slide = self.state.animations.dock_slide.value.clamp(0.0, 1.0);
+                    let dy = slide * (tokens.dock_height + 14.0);
+                    let roof_y =
+                        dock_rc.top as f32 + (self.state.layout.capsule_rect.y + dy) * scale;
+                    self.pet_anim.y = roof_y + 2.0 * scale;
+                }
+                PetHabitat::IslandPerch => {
+                    let mut isl_rc = RECT::default();
+                    unsafe {
+                        let _ = GetWindowRect(self.island_hwnd, &mut isl_rc);
+                    }
+                    let expand = self.state.animations.island_expand.value.clamp(0.0, 1.0);
+                    let pill_w = 196.0 + expand * 164.0;
+                    let center_x = isl_rc.left as f32 + (ISLAND_WIN_W * 0.5) * scale;
+                    self.pet_anim.x = center_x + (pill_w * 0.42) * scale;
+                    self.pet_anim.y = isl_rc.top as f32 + 12.0 * scale + sprite_dip * 0.14 * scale;
+                }
+                PetHabitat::FreeRoam => {
+                    let mut anchored = false;
+                    if self.state.config.pet.anchor_active_window {
+                        unsafe {
+                            let fg = GetForegroundWindow();
+                            if fg.0 != std::ptr::null_mut()
+                                && fg != self.pet_hwnd
+                                && fg != self.dock_hwnd
+                                && fg != self.island_hwnd
+                                && fg != self.desktop_hwnd
+                                && fg != self.popover_hwnd
+                                && fg != self.customizer_hwnd
+                                && IsWindowVisible(fg).as_bool()
+                                && !IsIconic(fg).as_bool()
+                            {
+                                let mut r = RECT::default();
+                                if GetWindowRect(fg, &mut r).is_ok()
+                                    && (r.right - r.left) > 220
+                                    && (r.bottom - r.top) > 120
+                                    && r.top > self.monitor.rect.top + 8
+                                {
+                                    self.pet_anim.x = (r.right as f32 - 140.0 * scale).clamp(
+                                        self.monitor.rect.left as f32 + 40.0,
+                                        self.monitor.rect.right as f32 - 40.0,
+                                    );
+                                    self.pet_anim.y = r.top as f32 + 2.0 * scale;
+                                    anchored = true;
+                                }
+                            }
+                        }
+                    }
+                    if !anchored {
+                        if self.state.config.pet.free_x < 0.0 || self.state.config.pet.free_y < 0.0
+                        {
+                            self.state.config.pet.free_x =
+                                self.monitor.rect.right as f32 - 120.0 * scale;
+                            self.state.config.pet.free_y =
+                                self.monitor.rect.bottom as f32 - 110.0 * scale;
+                        }
+                        self.pet_anim.x = self.state.config.pet.free_x.clamp(
+                            self.monitor.rect.left as f32 + 24.0,
+                            self.monitor.rect.right as f32 - 24.0,
+                        );
+                        self.pet_anim.y = self.state.config.pet.free_y.clamp(
+                            self.monitor.rect.top as f32 + sprite_dip * scale,
+                            self.monitor.rect.bottom as f32 - 8.0,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Detect external file drag hovering over Pani (LMB held while cursor enters Pani)
+        self.pet_file_hover = if !self.pet_dragging {
+            unsafe {
+                let lmb = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                if lmb {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    let mut rc = RECT::default();
+                    let _ = GetWindowRect(self.pet_hwnd, &mut rc);
+                    let lx = (pt.x - rc.left) as f32 / scale;
+                    let ly = (pt.y - rc.top) as f32 / scale;
+                    pet_sprite_rect(sprite_dip).contains(lx, ly)
+                } else {
+                    false
+                }
+            }
+        } else {
+            false
+        };
+
+        let input = PetStepInput {
+            dt,
+            habitat: self.state.config.pet.habitat,
+            sleep: self.state.config.pet.sleep,
+            music: self.state.media.playing,
+            hover_head: self.pet_hover_head,
+            hover_body: self.pet_hover_body,
+            dragging: self.pet_dragging,
+            file_hover: self.pet_file_hover,
+            walk_min_x,
+            walk_max_x,
+            sprite_dip,
+            win_dip,
+            drag_vx: self.pet_drag_vx,
+        };
+        self.pet_drag_vx *= 0.80;
+
+        let pose = self.pet_anim.step(&input);
+        let wx = (self.pet_anim.x - win_px as f32 * 0.5).round() as i32;
+        let wy = (self.pet_anim.y - (win_dip - 4.0) * scale).round() as i32;
+        unsafe {
+            let _ = SetWindowPos(
+                self.pet_hwnd,
+                HWND_TOPMOST,
+                wx,
+                wy,
+                win_px as i32,
+                win_px as i32,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+
+        if let (Some(surf), Some(sprite)) = (&self.pet_surface, &self.pet_sprite) {
+            render_pet(
+                &self.gpu,
+                surf,
+                &self.state,
+                sprite,
+                sprite_dip,
+                &pose,
+                self.pet_anim.facing,
+                &self.pet_anim.particles,
+            );
+        }
+
+        !self.state.config.pet.sleep || self.pet_anim.is_animating(&input)
+    }
+
+    fn handle_pet_command(&mut self, cmd: u32) {
+        match cmd {
+            PET_CMD_HAB_DOCK => {
+                self.state.config.pet.habitat = PetHabitat::DockPerch;
+                self.pet_anim.walking = false;
+            }
+            PET_CMD_HAB_ISLAND => {
+                self.state.config.pet.habitat = PetHabitat::IslandPerch;
+                self.pet_anim.walking = false;
+            }
+            PET_CMD_HAB_FREE => {
+                self.state.config.pet.habitat = PetHabitat::FreeRoam;
+                self.state.config.pet.free_x = self.pet_anim.x;
+                self.state.config.pet.free_y = self.pet_anim.y;
+                self.pet_anim.walking = false;
+            }
+            PET_CMD_ANCHOR => {
+                self.state.config.pet.anchor_active_window =
+                    !self.state.config.pet.anchor_active_window;
+                if self.state.config.pet.anchor_active_window {
+                    self.state.config.pet.habitat = PetHabitat::FreeRoam;
+                }
+            }
+            PET_CMD_SIZE_MINI => self.state.config.pet.size = PetSize::Mini,
+            PET_CMD_SIZE_NORMAL => self.state.config.pet.size = PetSize::Normal,
+            PET_CMD_SIZE_LARGE => self.state.config.pet.size = PetSize::Large,
+            PET_CMD_SLEEP => self.state.config.pet.sleep = !self.state.config.pet.sleep,
+            PET_CMD_HIDE => self.state.config.pet.enabled = false,
+            _ => return,
+        }
+        let _ = self.state.config.save_atomic();
+        let active = self.update_pet_frame();
+        if active {
+            self.ensure_anim_timer(true);
+        }
+        if self.state.customizer_open {
+            self.render_customizer_window();
         }
     }
 
@@ -1080,6 +1395,26 @@ impl AppRuntime {
                     self.render_customizer_window();
                 }
             }
+            CMD_TOGGLE_PET => {
+                self.state.config.pet.enabled = !self.state.config.pet.enabled;
+                let _ = self.state.config.save_atomic();
+                if self.update_pet_frame() {
+                    self.ensure_anim_timer(true);
+                }
+                if self.state.customizer_open {
+                    self.render_customizer_window();
+                }
+            }
+            CMD_PET_SLEEP => {
+                self.state.config.pet.sleep = !self.state.config.pet.sleep;
+                let _ = self.state.config.save_atomic();
+                if self.update_pet_frame() {
+                    self.ensure_anim_timer(true);
+                }
+                if self.state.customizer_open {
+                    self.render_customizer_window();
+                }
+            }
             CMD_RESTORE_TASKBAR => {
                 self.state.config.taskbar_mode = TaskbarMode::KeepNative;
                 self.taskbar_guard.apply_mode(TaskbarMode::KeepNative);
@@ -1367,6 +1702,9 @@ unsafe extern "system" fn dock_wnd_proc(
             WM_TIMER => {
                 if wparam.0 == TIMER_IDLE_POLL {
                     rt.drain_worker_updates();
+                    if rt.update_pet_frame() {
+                        rt.ensure_anim_timer(true);
+                    }
                 } else if wparam.0 == TIMER_ANIM_TICK {
                     let eq_on = rt.state.media.playing
                         && rt.state.config.island_enabled
@@ -1384,6 +1722,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     if act.popover && rt.state.active_popover.is_some() {
                         rt.render_popover_window();
                     }
+                    let pet_active = rt.update_pet_frame();
                     let mut tr_active = false;
                     let mut tr_done = false;
                     if let Some(tr) = rt.active_transition.as_mut() {
@@ -1396,7 +1735,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     if tr_done {
                         rt.finish_transition_overlay();
                     }
-                    if !act.dock && !act.island && !act.popover && !tr_active {
+                    if !act.dock && !act.island && !act.popover && !tr_active && !pet_active {
                         rt.ensure_anim_timer(false);
                         if rt.dock_click_through && rt.state.animations.dock_slide.value >= 0.98 {
                             let _ = ShowWindow(rt.dock_hwnd, SW_HIDE);
@@ -2106,6 +2445,49 @@ unsafe extern "system" fn customizer_wnd_proc(
                     CustomizerHit::CityNextPage => {
                         let pages = city_page_count();
                         rt.city_page = (rt.city_page + 1) % pages.max(1);
+                        rt.render_customizer_window();
+                    }
+                    CustomizerHit::TogglePet => {
+                        rt.state.config.pet.enabled = !rt.state.config.pet.enabled;
+                        let _ = rt.state.config.save_atomic();
+                        if rt.update_pet_frame() {
+                            rt.ensure_anim_timer(true);
+                        }
+                        rt.render_customizer_window();
+                    }
+                    CustomizerHit::CyclePetHabitat => {
+                        let next = match rt.state.config.pet.habitat {
+                            PetHabitat::DockPerch => PetHabitat::IslandPerch,
+                            PetHabitat::IslandPerch => PetHabitat::FreeRoam,
+                            PetHabitat::FreeRoam => PetHabitat::DockPerch,
+                        };
+                        rt.state.config.pet.habitat = next;
+                        rt.pet_anim.walking = false;
+                        let _ = rt.state.config.save_atomic();
+                        if rt.update_pet_frame() {
+                            rt.ensure_anim_timer(true);
+                        }
+                        rt.render_customizer_window();
+                    }
+                    CustomizerHit::CyclePetSize => {
+                        let next = match rt.state.config.pet.size {
+                            PetSize::Mini => PetSize::Normal,
+                            PetSize::Normal => PetSize::Large,
+                            PetSize::Large => PetSize::Mini,
+                        };
+                        rt.state.config.pet.size = next;
+                        let _ = rt.state.config.save_atomic();
+                        if rt.update_pet_frame() {
+                            rt.ensure_anim_timer(true);
+                        }
+                        rt.render_customizer_window();
+                    }
+                    CustomizerHit::TogglePetSleep => {
+                        rt.state.config.pet.sleep = !rt.state.config.pet.sleep;
+                        let _ = rt.state.config.save_atomic();
+                        if rt.update_pet_frame() {
+                            rt.ensure_anim_timer(true);
+                        }
                         rt.render_customizer_window();
                     }
                     CustomizerHit::None => {}
@@ -2965,6 +3347,237 @@ unsafe extern "system" fn transition_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe extern "system" fn pet_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_RBUTTONUP {
+        let menu_info = APP.with(|cell| {
+            let Ok(opt) = cell.try_borrow() else {
+                return None;
+            };
+            let rt = opt.as_ref()?;
+            let hab = match rt.state.config.pet.habitat {
+                PetHabitat::DockPerch => 0u8,
+                PetHabitat::IslandPerch => 1u8,
+                PetHabitat::FreeRoam => 2u8,
+            };
+            let sz = match rt.state.config.pet.size {
+                PetSize::Mini => 0u8,
+                PetSize::Normal => 1u8,
+                PetSize::Large => 2u8,
+            };
+            Some((hab, sz, rt.state.config.pet.sleep, rt.state.config.pet.anchor_active_window))
+        });
+        if let Some((hab, sz, sleep, anchored)) = menu_info {
+            let cmd = TrayIcon::show_pet_menu(hwnd, hab, sz, sleep, anchored);
+            if cmd != 0 {
+                APP.with(|cell| {
+                    if let Ok(mut opt) = cell.try_borrow_mut() {
+                        if let Some(rt) = opt.as_mut() {
+                            rt.handle_pet_command(cmd);
+                        }
+                    }
+                });
+            }
+        }
+        return LRESULT(0);
+    }
+
+    if msg == WM_DROPFILES {
+        let hdrop = HDROP(wparam.0 as *mut core::ffi::c_void);
+        let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+        let mut files: Vec<String> = Vec::new();
+        for i in 0..count.min(16) {
+            let len = DragQueryFileW(hdrop, i, None);
+            if len > 0 {
+                let mut buf = vec![0u16; len as usize + 1];
+                let _ = DragQueryFileW(hdrop, i, Some(&mut buf));
+                let s = String::from_utf16_lossy(&buf[..len as usize]);
+                if !s.is_empty() {
+                    files.push(s);
+                }
+            }
+        }
+        DragFinish(hdrop);
+
+        if !files.is_empty() {
+            APP.with(|cell| {
+                if let Ok(mut opt) = cell.try_borrow_mut() {
+                    if let Some(rt) = opt.as_mut() {
+                        let s_dip = rt.state.config.pet.size.px();
+                        rt.pet_anim.poke(pet_window_dip(s_dip), s_dip);
+                        rt.pet_file_hover = false;
+                        rt.ensure_anim_timer(true);
+                    }
+                }
+            });
+            let cmd = TrayIcon::show_pet_drop_menu(hwnd, files.len());
+            match cmd {
+                PET_DROP_SHELF => {
+                    APP.with(|cell| {
+                        if let Ok(mut opt) = cell.try_borrow_mut() {
+                            if let Some(rt) = opt.as_mut() {
+                                for p in &files {
+                                    if !rt.state.file_shelf.iter().any(|x| x == p) {
+                                        rt.state.file_shelf.push(p.clone());
+                                    }
+                                }
+                                if rt.state.file_shelf.len() > 8 {
+                                    let drain = rt.state.file_shelf.len() - 8;
+                                    rt.state.file_shelf.drain(0..drain);
+                                }
+                                if !rt.state.config.island_enabled {
+                                    rt.state.config.island_enabled = true;
+                                    let _ = rt.state.config.save_atomic();
+                                }
+                                rt.state.animations.island_expand.set_target(1.0);
+                                rt.state.animations.wake();
+                                rt.render_island_window();
+                                rt.ensure_anim_timer(true);
+                            }
+                        }
+                    });
+                }
+                PET_DROP_TRASH => {
+                    let _ = move_to_recycle_bin(&files);
+                }
+                _ => {}
+            }
+        }
+        return LRESULT(0);
+    }
+
+    let mut handled = false;
+    let mut custom_res: Option<LRESULT> = None;
+    APP.with(|cell| {
+        let Ok(mut opt) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(rt) = opt.as_mut() else {
+            return;
+        };
+        let scale = (dpi_for_window(hwnd) as f32) / 96.0;
+        let sprite_dip = rt.state.config.pet.size.px();
+        let sr = pet_sprite_rect(sprite_dip);
+
+        match msg {
+            WM_NCHITTEST => {
+                if rt.pet_dragging {
+                    custom_res = Some(LRESULT(HTCLIENT as isize));
+                    handled = true;
+                    return;
+                }
+                let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+                let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut rc);
+                let lx = (sx - rc.left) as f32 / scale;
+                let ly = (sy - rc.top) as f32 / scale;
+                let pad = 6.0;
+                let hit = lx >= sr.x - pad
+                    && lx <= sr.right() + pad
+                    && ly >= sr.y - pad
+                    && ly <= sr.bottom() + pad;
+                custom_res = Some(LRESULT(if hit {
+                    HTCLIENT as isize
+                } else {
+                    HTTRANSPARENT as isize
+                }));
+                handled = true;
+            }
+            WM_MOUSEMOVE => {
+                if !rt.pet_mouse_tracked {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                    rt.pet_mouse_tracked = true;
+                }
+                let px = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
+                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
+                rt.pet_hover_body = sr.contains(px, py);
+                rt.pet_hover_head = rt.pet_hover_body && py <= sr.y + sr.h * 0.48;
+
+                if rt.pet_dragging {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    let gx = pt.x as f32;
+                    let gy = pt.y as f32;
+                    let dx_start = gx - rt.pet_drag_start.0;
+                    let dy_start = gy - rt.pet_drag_start.1;
+                    if !rt.pet_drag_moved && (dx_start * dx_start + dy_start * dy_start) > 36.0 {
+                        rt.pet_drag_moved = true;
+                    }
+                    if rt.pet_drag_moved {
+                        let vx = (gx - rt.pet_last_drag_x) * 60.0;
+                        rt.pet_drag_vx = rt.pet_drag_vx * 0.5 + vx * 0.5;
+                        rt.pet_last_drag_x = gx;
+                        rt.pet_anim.x = gx - rt.pet_drag_offset.0;
+                        rt.pet_anim.y = gy - rt.pet_drag_offset.1;
+                        rt.pet_anim.target_x = rt.pet_anim.x;
+                    }
+                }
+                rt.ensure_anim_timer(true);
+                handled = true;
+            }
+            WM_MOUSELEAVE => {
+                rt.pet_mouse_tracked = false;
+                rt.pet_hover_body = false;
+                rt.pet_hover_head = false;
+                handled = true;
+            }
+            WM_LBUTTONDOWN => {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                rt.pet_dragging = true;
+                rt.pet_drag_moved = false;
+                rt.pet_drag_start = (pt.x as f32, pt.y as f32);
+                rt.pet_last_drag_x = pt.x as f32;
+                rt.pet_drag_offset = (pt.x as f32 - rt.pet_anim.x, pt.y as f32 - rt.pet_anim.y);
+                rt.pet_drag_vx = 0.0;
+                let _ = SetCapture(hwnd);
+                rt.ensure_anim_timer(true);
+                handled = true;
+            }
+            WM_LBUTTONUP => {
+                if rt.pet_dragging {
+                    rt.pet_dragging = false;
+                    let _ = ReleaseCapture();
+                    if rt.pet_drag_moved {
+                        rt.state.config.pet.habitat = PetHabitat::FreeRoam;
+                        rt.state.config.pet.anchor_active_window = false;
+                        rt.state.config.pet.free_x = rt.pet_anim.x;
+                        rt.state.config.pet.free_y = rt.pet_anim.y;
+                        let _ = rt.state.config.save_atomic();
+                        if rt.state.customizer_open {
+                            rt.render_customizer_window();
+                        }
+                    } else {
+                        rt.pet_anim.poke(pet_window_dip(sprite_dip), sprite_dip);
+                    }
+                    rt.ensure_anim_timer(true);
+                }
+                handled = true;
+            }
+            _ => {}
+        }
+    });
+
+    if let Some(r) = custom_res {
+        r
+    } else if handled {
+        LRESULT(0)
+    } else {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
 }
 
 fn parse_event_input(text: &str, default_time: &str) -> (String, String) {

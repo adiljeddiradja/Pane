@@ -6,8 +6,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, SetForegroundWindow,
-    TrackPopupMenu, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, WM_APP,
+    TrackPopupMenu, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD, WM_APP,
 };
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 10;
@@ -28,6 +28,8 @@ pub const CMD_TOGGLE_AUTOHIDE: u32 = 1040;
 pub const CMD_TOGGLE_ISLAND: u32 = 1041;
 pub const CMD_TOGGLE_ZEN: u32 = 1042;
 pub const CMD_TOGGLE_STARTUP: u32 = 1043;
+pub const CMD_TOGGLE_PET: u32 = 1044;
+pub const CMD_PET_SLEEP: u32 = 1045;
 pub const CMD_RESTORE_TASKBAR: u32 = 1031;
 pub const CMD_QUIT: u32 = 1099;
 
@@ -46,7 +48,18 @@ pub const DW_CMD_CLK_ANALOG: u32 = 2032;
 pub const DW_CMD_HIDE: u32 = 2040;
 pub const DW_CMD_SETTINGS: u32 = 2041;
 
-// Dock app icon right-click context menu commands
+// Pani desktop companion menus
+pub const PET_CMD_HAB_DOCK: u32 = 4001;
+pub const PET_CMD_HAB_ISLAND: u32 = 4002;
+pub const PET_CMD_HAB_FREE: u32 = 4003;
+pub const PET_CMD_SIZE_MINI: u32 = 4010;
+pub const PET_CMD_SIZE_NORMAL: u32 = 4011;
+pub const PET_CMD_SIZE_LARGE: u32 = 4012;
+pub const PET_CMD_SLEEP: u32 = 4020;
+pub const PET_CMD_ANCHOR: u32 = 4021;
+pub const PET_CMD_HIDE: u32 = 4030;
+pub const PET_DROP_SHELF: u32 = 4101;
+pub const PET_DROP_TRASH: u32 = 4102;
 pub const APP_CMD_OPEN: u32 = 3001;
 pub const APP_CMD_PIN_TOGGLE: u32 = 3002;
 pub const APP_CMD_CLOSE: u32 = 3003;
@@ -112,6 +125,8 @@ impl TrayIcon {
             let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_ISLAND as usize, w!("Toggle Dynamic Island"));
             let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_ZEN as usize, w!("Desktop Widgets: Zen Mode"));
             let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_STARTUP as usize, w!("Start Pane with Windows (Auto-Start)"));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_PET as usize, w!("Pani: Show / Hide Desktop Companion"));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_PET_SLEEP as usize, w!("Pani: Sleep / Quiet Mode"));
             let _ = AppendMenuW(menu, MF_STRING, CMD_RESTORE_TASKBAR as usize, w!("Restore Windows Taskbar"));
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT as usize, w!("Quit Pane"));
 
@@ -156,6 +171,77 @@ impl TrayIcon {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, DW_CMD_HIDE as usize, w!("Hide Widget"));
             let _ = AppendMenuW(menu, MF_STRING, DW_CMD_SETTINGS as usize, w!("Desktop Widgets Settings..."));
+
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(hwnd);
+            let cmd = TrackPopupMenu(
+                menu,
+                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                0,
+                hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            cmd.0 as u32
+        }
+    }
+
+    pub fn show_pet_menu(
+        hwnd: HWND,
+        habitat_idx: u8,
+        size_idx: u8,
+        sleeping: bool,
+        anchored: bool,
+    ) -> u32 {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return 0;
+            };
+            let chk = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, chk(habitat_idx == 0), PET_CMD_HAB_DOCK as usize, w!("Habitat: Dock Perch"));
+            let _ = AppendMenuW(menu, chk(habitat_idx == 1), PET_CMD_HAB_ISLAND as usize, w!("Habitat: Dynamic Island Perch"));
+            let _ = AppendMenuW(menu, chk(habitat_idx == 2), PET_CMD_HAB_FREE as usize, w!("Habitat: Free Roam / Desktop"));
+            let _ = AppendMenuW(menu, chk(anchored), PET_CMD_ANCHOR as usize, w!("Free Roam: Sit on Active Window Title Bar"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, chk(size_idx == 0), PET_CMD_SIZE_MINI as usize, w!("Size: Mini 48px"));
+            let _ = AppendMenuW(menu, chk(size_idx == 1), PET_CMD_SIZE_NORMAL as usize, w!("Size: Normal 64px"));
+            let _ = AppendMenuW(menu, chk(size_idx == 2), PET_CMD_SIZE_LARGE as usize, w!("Size: Large 84px"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, chk(sleeping), PET_CMD_SLEEP as usize, w!("Sleep / Quiet Mode"));
+            let _ = AppendMenuW(menu, MF_STRING, PET_CMD_HIDE as usize, w!("Hide Pani"));
+
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(hwnd);
+            let cmd = TrackPopupMenu(
+                menu,
+                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                0,
+                hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            cmd.0 as u32
+        }
+    }
+
+    pub fn show_pet_drop_menu(hwnd: HWND, file_count: usize) -> u32 {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return 0;
+            };
+            let (shelf, trash) = if file_count > 1 {
+                (w!("Add files to Quick Shelf"), w!("Move files to Recycle Bin"))
+            } else {
+                (w!("Add file to Quick Shelf"), w!("Move file to Recycle Bin"))
+            };
+            let _ = AppendMenuW(menu, MF_STRING, PET_DROP_SHELF as usize, shelf);
+            let _ = AppendMenuW(menu, MF_STRING, PET_DROP_TRASH as usize, trash);
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);

@@ -5,7 +5,10 @@ use std::process::Command;
 use pane_core::StartEntry;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{
+    SHFileOperationW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE,
+    SHFILEOPSTRUCTW,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::to_wide_null;
@@ -144,4 +147,29 @@ pub fn reveal_in_explorer(path: &str) {
     let _ = Command::new("explorer.exe")
         .raw_arg(format!("/select,\"{path}\""))
         .spawn();
+}
+
+/// Moves one or more files/folders to the Windows Recycle Bin silently.
+pub fn move_to_recycle_bin(paths: &[String]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let mut wide: Vec<u16> = Vec::new();
+    for p in paths {
+        wide.extend(p.encode_utf16());
+        wide.push(0);
+    }
+    wide.push(0); // double-null terminator required by SHFileOperationW
+
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: HWND::default(),
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(wide.as_ptr()),
+        pTo: PCWSTR::null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16,
+        fAnyOperationsAborted: false.into(),
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: PCWSTR::null(),
+    };
+    unsafe { SHFileOperationW(&mut op) == 0 }
 }

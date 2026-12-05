@@ -2,6 +2,7 @@ pub mod animation;
 pub mod config;
 pub mod desktop_widgets;
 pub mod layout;
+pub mod pet;
 pub mod state;
 pub mod theme;
 pub mod widget_trait;
@@ -18,6 +19,10 @@ pub use desktop_widgets::{
 pub use layout::{
     media_button_rects, quick_toggle_rects, DockLayout, HitTarget, RectF, WidgetSlotLayout,
     MAG_HEADROOM_DIP,
+};
+pub use pet::{
+    Particle, ParticleKind, PetAnim, PetConfig, PetHabitat, PetPose, PetSize, PetSprite,
+    PetStepInput,
 };
 pub use state::{
     AppEntry, AudioDevice, BtDevice, DailyWeather, DirtyFlags, DockState, DragPayload, DragState,

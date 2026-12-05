@@ -145,6 +145,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub pinned_apps: Vec<PinnedApp>,
     #[serde(default)]
+    pub pet: crate::pet::PetConfig,
+    #[serde(default)]
     pub unpinned_apps: Vec<String>,
     pub dock_widgets: Vec<WidgetPlacement>,
     #[serde(default)]
@@ -215,6 +217,7 @@ impl Default for AppConfig {
             ],
             events: Vec::new(),
             pinned_apps: Vec::new(),
+            pet: crate::pet::PetConfig::default(),
             unpinned_apps: Vec::new(),
             encrypted_secrets: BTreeMap::new(),
         }

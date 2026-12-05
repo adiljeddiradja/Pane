@@ -99,6 +99,10 @@ pub enum CustomizerHit {
     ToggleDesktopSnap,
     ToggleDesktopZen,
     ResetDesktopLayout,
+    TogglePet,
+    CyclePetHabitat,
+    CyclePetSize,
+    TogglePetSleep,
 }
 
 pub fn render_customizer(
@@ -247,10 +251,10 @@ pub fn render_customizer(
             }
 
             // Bottom Desktop Controls: Snap-to-Grid | Zen Mode | Reset Layout
-            let by = 414.0;
-            let snap_r = RectF::new(20.0, by, 170.0, 32.0);
-            let zen_r = RectF::new(204.0, by, 170.0, 32.0);
-            let rst_r = RectF::new(CUSTOMIZER_W - 210.0, by, 190.0, 32.0);
+            let by = 406.0;
+            let snap_r = RectF::new(20.0, by, 170.0, 30.0);
+            let zen_r = RectF::new(204.0, by, 170.0, 30.0);
+            let rst_r = RectF::new(CUSTOMIZER_W - 210.0, by, 190.0, 30.0);
             painter.fill_rounded_rect(
                 snap_r,
                 8.0,
@@ -265,6 +269,58 @@ pub fn render_customizer(
             painter.draw_text("Snap to 16px Grid", snap_r, 11.0, true, 0, white);
             painter.draw_text(if desktop_cfg.zen_mode { "Zen Mode: ON" } else { "Zen Mode: OFF" }, zen_r, 11.0, true, 0, white);
             painter.draw_text("Reset Default Layout", rst_r, 11.0, true, 0, white);
+
+            // Pani Companion row
+            let py_row = 446.0;
+            let pet_cfg = &state.config.pet;
+            let pet_on_r = RectF::new(20.0, py_row, 162.0, 30.0);
+            let pet_hab_r = RectF::new(194.0, py_row, 214.0, 30.0);
+            let pet_sz_r = RectF::new(420.0, py_row, 158.0, 30.0);
+            let pet_sl_r = RectF::new(590.0, py_row, 150.0, 30.0);
+            painter.fill_rounded_rect(
+                pet_on_r,
+                8.0,
+                if pet_cfg.enabled { ColorRgba::hex_rgb(0x06B6D4, 0.88) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.10) },
+            );
+            painter.fill_rounded_rect(pet_hab_r, 8.0, ColorRgba::new(1.0, 1.0, 1.0, 0.12));
+            painter.fill_rounded_rect(pet_sz_r, 8.0, ColorRgba::new(1.0, 1.0, 1.0, 0.12));
+            painter.fill_rounded_rect(
+                pet_sl_r,
+                8.0,
+                if pet_cfg.sleep { ColorRgba::hex_rgb(0x6366F1, 0.85) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.10) },
+            );
+            painter.draw_text(
+                if pet_cfg.enabled { "Pani Pet: ON" } else { "Pani Pet: OFF" },
+                pet_on_r,
+                11.0,
+                true,
+                0,
+                white,
+            );
+            painter.draw_text(
+                &format!("Habitat: {}", pet_cfg.habitat.display_name()),
+                pet_hab_r,
+                10.8,
+                true,
+                0,
+                white,
+            );
+            painter.draw_text(
+                &format!("Size: {}", pet_cfg.size.display_name()),
+                pet_sz_r,
+                10.8,
+                true,
+                0,
+                white,
+            );
+            painter.draw_text(
+                if pet_cfg.sleep { "Sleep: ON" } else { "Sleep: OFF" },
+                pet_sl_r,
+                10.8,
+                true,
+                0,
+                white,
+            );
 
             painter.draw_text_regular(
                 "Auto-saved to %APPDATA%\\pane\\desktop_widgets.json",
@@ -513,15 +569,28 @@ pub fn customizer_hit_test(
                 return CustomizerHit::ToggleDesktopWidget(*kind);
             }
         }
-        let by = 414.0;
-        if RectF::new(20.0, by, 170.0, 32.0).contains(px, py) {
+        let by = 406.0;
+        if RectF::new(20.0, by, 170.0, 30.0).contains(px, py) {
             return CustomizerHit::ToggleDesktopSnap;
         }
-        if RectF::new(204.0, by, 170.0, 32.0).contains(px, py) {
+        if RectF::new(204.0, by, 170.0, 30.0).contains(px, py) {
             return CustomizerHit::ToggleDesktopZen;
         }
-        if RectF::new(CUSTOMIZER_W - 210.0, by, 190.0, 32.0).contains(px, py) {
+        if RectF::new(CUSTOMIZER_W - 210.0, by, 190.0, 30.0).contains(px, py) {
             return CustomizerHit::ResetDesktopLayout;
+        }
+        let py_row = 446.0;
+        if RectF::new(20.0, py_row, 162.0, 30.0).contains(px, py) {
+            return CustomizerHit::TogglePet;
+        }
+        if RectF::new(194.0, py_row, 214.0, 30.0).contains(px, py) {
+            return CustomizerHit::CyclePetHabitat;
+        }
+        if RectF::new(420.0, py_row, 158.0, 30.0).contains(px, py) {
+            return CustomizerHit::CyclePetSize;
+        }
+        if RectF::new(590.0, py_row, 150.0, 30.0).contains(px, py) {
+            return CustomizerHit::TogglePetSleep;
         }
         return CustomizerHit::None;
     }
