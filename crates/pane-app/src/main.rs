@@ -23,7 +23,8 @@ use pane_ui::island_renderer::{
 };
 use pane_ui::pet_renderer::{pet_sprite_rect, pet_window_dip, render_pet};
 use pane_ui::popover_renderer::{
-    cp_control_at, popover_hit_test, popover_size, render_popover, start_hover_index, PopoverHit,
+    cp_control_at, list_control_at, popover_hit_test, popover_size, render_popover,
+    start_hover_index, PopoverHit,
 };
 use pane_ui::preview_renderer::{
     preview_hit_test, render_preview, PreviewHit, PREVIEW_H, PREVIEW_VP_H, PREVIEW_VP_W,
@@ -1123,11 +1124,13 @@ impl AppRuntime {
                 BackgroundUpdate::WifiNetworks(nets) => {
                     self.state.wifi_networks = nets;
                     self.state.wifi_scanning = false;
+                    self.state.wifi_busy_ssid = None;
                     pop_changed = true;
                 }
                 BackgroundUpdate::BtDevices(devs) => {
                     self.state.bt_devices = devs;
                     self.state.bt_scanning = false;
+                    self.state.bt_busy_addr = None;
                     pop_changed = true;
                 }
                 BackgroundUpdate::AudioDevices(devs) => {
@@ -1760,9 +1763,17 @@ unsafe extern "system" fn dock_wnd_proc(
                         rt.ensure_anim_timer(true);
                     }
                 } else if wparam.0 == TIMER_ANIM_TICK {
-                    let eq_on = rt.state.media.playing
-                        && rt.state.config.island_enabled
-                        && !rt.state.hidden_by_fullscreen;
+                    let conn_anim = matches!(
+                        rt.state.active_popover,
+                        Some(PopoverKind::Wifi | PopoverKind::Bluetooth)
+                    ) && (rt.state.wifi_scanning
+                        || rt.state.bt_scanning
+                        || rt.state.wifi_busy_ssid.is_some()
+                        || rt.state.bt_busy_addr.is_some());
+                    let eq_on = conn_anim
+                        || (rt.state.media.playing
+                            && rt.state.config.island_enabled
+                            && !rt.state.hidden_by_fullscreen);
                     let act = rt.state.animations.tick(eq_on);
                     if act.dock && rt.state.is_dock_visible() {
                         rt.render_dock_fast();
@@ -1773,7 +1784,7 @@ unsafe extern "system" fn dock_wnd_proc(
                             rt.render_desktop_window();
                         }
                     }
-                    if act.popover && rt.state.active_popover.is_some() {
+                    if (act.popover || conn_anim) && rt.state.active_popover.is_some() {
                         rt.render_popover_window();
                     }
                     let pet_active = rt.update_pet_frame();
@@ -2622,6 +2633,14 @@ unsafe extern "system" fn popover_wnd_proc(
                             }
                         }
                     }
+                } else if let Some(kind) = rt.state.active_popover.as_ref() {
+                    if matches!(kind, PopoverKind::Wifi | PopoverKind::Bluetooth) {
+                        let pressed = list_control_at(kind, &rt.state, px, py);
+                        if pressed != rt.state.cp_pressed {
+                            rt.state.cp_pressed = pressed;
+                            rt.render_popover_window();
+                        }
+                    }
                 }
                 handled = true;
             }
@@ -2687,13 +2706,25 @@ unsafe extern "system" fn popover_wnd_proc(
                         PopoverHit::WifiScan => {
                             rt.state.wifi_scanning = true;
                             let _ = rt.worker.cmd_tx.send(WorkerCommand::ScanWifi);
+                            rt.ensure_anim_timer(true);
                             rt.render_popover_window();
                         }
                         PopoverHit::WifiConnect(ssid) => {
+                            rt.state.wifi_busy_ssid = Some(ssid.clone());
                             let _ = rt.worker.cmd_tx.send(WorkerCommand::ConnectWifi(ssid));
+                            rt.ensure_anim_timer(true);
+                            rt.render_popover_window();
                         }
                         PopoverHit::WifiDisconnect => {
+                            rt.state.wifi_busy_ssid = rt
+                                .state
+                                .wifi_networks
+                                .iter()
+                                .find(|n| n.connected)
+                                .map(|n| n.ssid.clone());
                             let _ = rt.worker.cmd_tx.send(WorkerCommand::DisconnectWifi);
+                            rt.ensure_anim_timer(true);
+                            rt.render_popover_window();
                         }
                         PopoverHit::WifiOpenAdvanced => {
                             open_ms_settings("ms-settings:network-wifi");
@@ -2708,13 +2739,17 @@ unsafe extern "system" fn popover_wnd_proc(
                         PopoverHit::BtScan => {
                             rt.state.bt_scanning = true;
                             let _ = rt.worker.cmd_tx.send(WorkerCommand::ScanBluetooth);
+                            rt.ensure_anim_timer(true);
                             rt.render_popover_window();
                         }
                         PopoverHit::BtToggleDevice { address, connect } => {
+                            rt.state.bt_busy_addr = Some(address);
                             let _ = rt
                                 .worker
                                 .cmd_tx
                                 .send(WorkerCommand::SetBtConnection { address, connect });
+                            rt.ensure_anim_timer(true);
+                            rt.render_popover_window();
                         }
                         PopoverHit::BtOpenAdvanced => {
                             open_ms_settings("ms-settings:bluetooth");
@@ -2916,6 +2951,24 @@ unsafe extern "system" fn popover_wnd_proc(
                     if hov != rt.state.cp_hovered {
                         rt.state.cp_hovered = hov;
                         rt.render_popover_window();
+                    }
+                } else if matches!(
+                    rt.state.active_popover,
+                    Some(PopoverKind::Wifi | PopoverKind::Bluetooth)
+                ) {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                    if let Some(kind) = rt.state.active_popover.as_ref() {
+                        let hov = list_control_at(kind, &rt.state, px, py);
+                        if hov != rt.state.cp_hovered {
+                            rt.state.cp_hovered = hov;
+                            rt.render_popover_window();
+                        }
                     }
                 } else if matches!(rt.state.active_popover, Some(PopoverKind::Start)) {
                     let hov = start_hover_index(&rt.state, px, py);

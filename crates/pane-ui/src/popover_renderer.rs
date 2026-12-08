@@ -201,25 +201,29 @@ pub fn render_popover(
 
         // ControlPanel floats individual Liquid Glass pills & circles directly over desktop (no outer box, like macOS Tahoe)
         if !matches!(kind, PopoverKind::ControlPanel) {
-            // Consistent Custom Glass Popover container: rgba(22, 24, 30, 0.78), 1px rgba(255,255,255,0.18), radius 18
-            painter.fill_rounded_rect(
-                RectF::new(0.0, 0.0, w, h),
-                18.0,
-                ColorRgba::new(22.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0, 0.78 * pop_t),
-            );
+            let is_conn = matches!(kind, PopoverKind::Wifi | PopoverKind::Bluetooth);
+            let bg = if is_conn {
+                ColorRgba::new(13.0 / 255.0, 16.0 / 255.0, 24.0 / 255.0, 0.92 * pop_t)
+            } else {
+                ColorRgba::new(22.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0, 0.78 * pop_t)
+            };
+            painter.fill_rounded_rect(RectF::new(0.0, 0.0, w, h), 18.0, bg);
             painter.stroke_rounded_rect(
                 RectF::new(0.5, 0.5, w - 1.0, h - 1.0),
                 18.0,
-                ColorRgba::new(1.0, 1.0, 1.0, 0.18 * pop_t),
+                ColorRgba::new(1.0, 1.0, 1.0, if is_conn { 0.22 } else { 0.18 } * pop_t),
                 1.0,
             );
 
+            let close_hov = is_conn && state.cp_hovered == Some(3);
+            let close_prs = is_conn && state.cp_pressed == Some(3);
             let close_r = RectF::new(w - 36.0, 12.0, 24.0, 24.0);
+            let cr = if close_prs { 11.0 } else { 12.0 };
             painter.fill_circle(
                 close_r.x + 12.0,
                 close_r.y + 12.0,
-                12.0,
-                ColorRgba::new(1.0, 1.0, 1.0, 0.10 * pop_t),
+                cr,
+                ColorRgba::new(1.0, 1.0, 1.0, if close_hov { 0.22 } else { 0.10 } * pop_t),
             );
             painter.draw_text("\u{00D7}", close_r, 15.0, true, 0, ColorRgba::hex_rgb(0xFFFFFF, 0.92 * pop_t));
         }
@@ -380,18 +384,94 @@ fn draw_start_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) 
 
 // ---------------------------------------------------------------------------- Wi-Fi Popover
 
+fn squish_rect(r: RectF, pressed: bool) -> RectF {
+    if !pressed {
+        return r;
+    }
+    let dx = r.w * 0.035;
+    let dy = r.h * 0.05;
+    RectF::new(r.x + dx, r.y + dy, r.w - dx * 2.0, r.h - dy * 2.0)
+}
+
+fn draw_scan_shimmer(p: &WidgetPainter<'_>, w: f32, phase: f32) {
+    let track = RectF::new(16.0, 42.0, w - 32.0, 2.5);
+    p.fill_rounded_rect(track, 1.25, ColorRgba::new(1.0, 1.0, 1.0, 0.08));
+    let bar_w = track.w * 0.34;
+    let t = (phase * 0.65).sin() * 0.5 + 0.5;
+    let bx = track.x + (track.w - bar_w) * t;
+    p.fill_rounded_rect(
+        RectF::new(bx, track.y, bar_w, track.h),
+        1.25,
+        ColorRgba::hex_rgb(0x38D6FF, 0.92),
+    );
+}
+
+/// Hover/press control ID for Wi-Fi & Bluetooth popovers (used for smooth 60fps tactile feedback).
+pub fn list_control_at(kind: &PopoverKind, state: &DockState, px: f32, py: f32) -> Option<u8> {
+    let (w, h) = popover_size(kind);
+    if RectF::new(w - 36.0, 12.0, 24.0, 24.0).contains(px, py) {
+        return Some(3);
+    }
+    if RectF::new(w - 126.0, h - 32.0, 112.0, 22.0).contains(px, py) {
+        return Some(4);
+    }
+    match kind {
+        PopoverKind::Wifi => {
+            if RectF::new(92.0, 13.0, 52.0, 22.0).contains(px, py) {
+                return Some(1);
+            }
+            if RectF::new(w - 110.0, 13.0, 68.0, 22.0).contains(px, py) {
+                return Some(2);
+            }
+            let mut y = 50.0;
+            for i in 0..state.wifi_networks.len().min(6) {
+                let row = RectF::new(14.0, y, w - 28.0, 36.0);
+                if row.contains(px, py) {
+                    return Some(10 + i as u8);
+                }
+                y += 40.0;
+            }
+            None
+        }
+        PopoverKind::Bluetooth => {
+            if RectF::new(108.0, 13.0, 52.0, 22.0).contains(px, py) {
+                return Some(1);
+            }
+            if RectF::new(w - 110.0, 13.0, 68.0, 22.0).contains(px, py) {
+                return Some(2);
+            }
+            let mut y = 50.0;
+            for i in 0..state.bt_devices.len().min(6) {
+                let row = RectF::new(14.0, y, w - 28.0, 36.0);
+                if row.contains(px, py) {
+                    return Some(10 + i as u8);
+                }
+                y += 40.0;
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn draw_wifi_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
     let white = ColorRgba::hex_rgb(0xFFFFFF, 0.96);
     let muted = ColorRgba::hex_rgb(0xCBD5E1, 0.78);
     let blue = ColorRgba::hex_rgb(0x0A84FF, 1.0);
+    let cyan = ColorRgba::hex_rgb(0x38D6FF, 1.0);
+    let phase = state.animations.eq_phase;
 
     p.draw_text("Wi-Fi", RectF::new(16.0, 12.0, 80.0, 24.0), 15.0, true, -1, white);
-    let tog = RectF::new(92.0, 13.0, 52.0, 22.0);
+
+    let tog = squish_rect(RectF::new(92.0, 13.0, 52.0, 22.0), state.cp_pressed == Some(1));
+    let tog_hov = state.cp_hovered == Some(1);
     p.fill_rounded_rect(
         tog,
         11.0,
         if state.system.wifi_enabled {
-            blue
+            if tog_hov { ColorRgba::hex_rgb(0x2897FF, 1.0) } else { blue }
+        } else if tog_hov {
+            ColorRgba::new(1.0, 1.0, 1.0, 0.24)
         } else {
             ColorRgba::new(1.0, 1.0, 1.0, 0.14)
         },
@@ -405,49 +485,114 @@ fn draw_wifi_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
         white,
     );
 
-    let ref_r = RectF::new(w - 94.0, 13.0, 52.0, 22.0);
-    p.fill_rounded_rect(ref_r, 11.0, ColorRgba::new(1.0, 1.0, 1.0, 0.12));
-    p.draw_text("Scan", ref_r, 10.0, true, 0, white);
+    let ref_r = squish_rect(RectF::new(w - 110.0, 13.0, 68.0, 22.0), state.cp_pressed == Some(2));
+    let ref_hov = state.cp_hovered == Some(2);
+    let scan_pulse = 0.5 + 0.5 * (phase * 1.4).sin();
+    p.fill_rounded_rect(
+        ref_r,
+        11.0,
+        if state.wifi_scanning {
+            cyan.with_alpha(0.24 + 0.14 * scan_pulse)
+        } else if ref_hov {
+            ColorRgba::new(1.0, 1.0, 1.0, 0.22)
+        } else {
+            ColorRgba::new(1.0, 1.0, 1.0, 0.12)
+        },
+    );
+    if state.wifi_scanning || ref_hov {
+        p.stroke_rounded_rect(
+            ref_r,
+            11.0,
+            if state.wifi_scanning { cyan.with_alpha(0.75) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.30) },
+            1.0,
+        );
+    }
+    p.draw_text(
+        if state.wifi_scanning { "Scanning…" } else { "Scan" },
+        ref_r,
+        9.5,
+        true,
+        0,
+        if state.wifi_scanning { ColorRgba::hex_rgb(0x96F4FF, 1.0) } else { white },
+    );
+
+    if state.wifi_scanning || state.wifi_busy_ssid.is_some() {
+        draw_scan_shimmer(p, w, phase);
+    }
 
     let mut y = 50.0;
-    for net in state.wifi_networks.iter().take(6) {
+    for (idx, net) in state.wifi_networks.iter().take(6).enumerate() {
+        let id = 10 + idx as u8;
+        let hov = state.cp_hovered == Some(id);
+        let prs = state.cp_pressed == Some(id);
+        let busy = state.wifi_busy_ssid.as_deref() == Some(net.ssid.as_str());
         let row = RectF::new(14.0, y, w - 28.0, 36.0);
         p.fill_rounded_rect(
             row,
             10.0,
             if net.connected {
-                blue.with_alpha(0.24)
+                blue.with_alpha(if hov { 0.32 } else { 0.24 })
+            } else if hov {
+                ColorRgba::new(1.0, 1.0, 1.0, 0.13)
             } else {
                 ColorRgba::new(1.0, 1.0, 1.0, 0.06)
             },
         );
+        if hov || net.connected {
+            p.stroke_rounded_rect(
+                row,
+                10.0,
+                if net.connected { blue.with_alpha(0.45) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.18) },
+                1.0,
+            );
+        }
         p.draw_wifi_icon(row.x + 18.0, row.y + 18.0, if net.connected { blue } else { white });
         p.draw_text(&net.ssid, RectF::new(row.x + 36.0, row.y + 3.0, row.w - 118.0, 17.0), 11.5, true, -1, white);
         let sub = format!(
             "{}%{}",
             net.signal,
-            if net.connected {
+            if busy {
+                " · Updating…"
+            } else if net.connected {
                 " · Connected"
+            } else if net.saved {
+                " · Saved"
             } else if net.secure {
                 " · Secured"
             } else {
                 " · Open"
             }
         );
-        p.draw_text_regular(&sub, RectF::new(row.x + 36.0, row.y + 19.0, row.w - 118.0, 14.0), 9.5, -1, muted);
+        p.draw_text_regular(
+            &sub,
+            RectF::new(row.x + 36.0, row.y + 19.0, row.w - 118.0, 14.0),
+            9.5,
+            -1,
+            if net.connected { ColorRgba::hex_rgb(0x68C7FF, 0.95) } else { muted },
+        );
 
-        let btn = RectF::new(row.right() - 74.0, row.y + 6.0, 68.0, 24.0);
+        let btn = squish_rect(RectF::new(row.right() - 74.0, row.y + 6.0, 68.0, 24.0), prs);
         p.fill_rounded_rect(
             btn,
             8.0,
-            if net.connected {
-                ColorRgba::new(1.0, 1.0, 1.0, 0.16)
+            if busy {
+                cyan.with_alpha(0.32 + 0.15 * scan_pulse)
+            } else if net.connected {
+                ColorRgba::new(1.0, 1.0, 1.0, if hov { 0.26 } else { 0.16 })
+            } else if hov {
+                ColorRgba::hex_rgb(0x2897FF, 1.0)
             } else {
                 blue
             },
         );
         p.draw_text(
-            if net.connected { "Disconnect" } else { "Connect" },
+            if busy {
+                "Wait…"
+            } else if net.connected {
+                "Disconnect"
+            } else {
+                "Connect"
+            },
             btn,
             9.5,
             true,
@@ -458,7 +603,13 @@ fn draw_wifi_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
     }
     if state.wifi_networks.is_empty() {
         p.draw_text_regular(
-            if state.wifi_scanning { "Scanning nearby networks\u{2026}" } else { "No Wi-Fi networks found" },
+            if !state.system.wifi_enabled {
+                "Wi-Fi is turned off"
+            } else if state.wifi_scanning {
+                "Scanning nearby networks\u{2026}"
+            } else {
+                "No Wi-Fi networks found"
+            },
             RectF::new(16.0, 80.0, w - 32.0, 24.0),
             11.5,
             0,
@@ -466,9 +617,13 @@ fn draw_wifi_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
         );
     }
 
-    let adv = RectF::new(w - 126.0, h - 32.0, 112.0, 22.0);
-    p.fill_rounded_rect(adv, 8.0, ColorRgba::new(1.0, 1.0, 1.0, 0.08));
-    p.draw_text_regular("\u{2699} More settings", adv, 10.0, 0, muted);
+    let adv = squish_rect(RectF::new(w - 126.0, h - 32.0, 112.0, 22.0), state.cp_pressed == Some(4));
+    p.fill_rounded_rect(
+        adv,
+        8.0,
+        ColorRgba::new(1.0, 1.0, 1.0, if state.cp_hovered == Some(4) { 0.18 } else { 0.08 }),
+    );
+    p.draw_text_regular("\u{2699} More settings", adv, 10.0, 0, if state.cp_hovered == Some(4) { white } else { muted });
 }
 
 // ---------------------------------------------------------------------------- Bluetooth Popover
@@ -477,14 +632,19 @@ fn draw_bt_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
     let white = ColorRgba::hex_rgb(0xFFFFFF, 0.96);
     let muted = ColorRgba::hex_rgb(0xCBD5E1, 0.78);
     let blue = ColorRgba::hex_rgb(0x0A84FF, 1.0);
+    let cyan = ColorRgba::hex_rgb(0x38D6FF, 1.0);
+    let phase = state.animations.eq_phase;
 
     p.draw_text("Bluetooth", RectF::new(16.0, 12.0, 96.0, 24.0), 15.0, true, -1, white);
-    let tog = RectF::new(108.0, 13.0, 52.0, 22.0);
+    let tog = squish_rect(RectF::new(108.0, 13.0, 52.0, 22.0), state.cp_pressed == Some(1));
+    let tog_hov = state.cp_hovered == Some(1);
     p.fill_rounded_rect(
         tog,
         11.0,
         if state.system.bluetooth_enabled {
-            blue
+            if tog_hov { ColorRgba::hex_rgb(0x2897FF, 1.0) } else { blue }
+        } else if tog_hov {
+            ColorRgba::new(1.0, 1.0, 1.0, 0.24)
         } else {
             ColorRgba::new(1.0, 1.0, 1.0, 0.14)
         },
@@ -498,44 +658,111 @@ fn draw_bt_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
         white,
     );
 
-    let ref_r = RectF::new(w - 94.0, 13.0, 52.0, 22.0);
-    p.fill_rounded_rect(ref_r, 11.0, ColorRgba::new(1.0, 1.0, 1.0, 0.12));
-    p.draw_text("Scan", ref_r, 10.0, true, 0, white);
+    let ref_r = squish_rect(RectF::new(w - 110.0, 13.0, 68.0, 22.0), state.cp_pressed == Some(2));
+    let ref_hov = state.cp_hovered == Some(2);
+    let scan_pulse = 0.5 + 0.5 * (phase * 1.4).sin();
+    p.fill_rounded_rect(
+        ref_r,
+        11.0,
+        if state.bt_scanning {
+            cyan.with_alpha(0.24 + 0.14 * scan_pulse)
+        } else if ref_hov {
+            ColorRgba::new(1.0, 1.0, 1.0, 0.22)
+        } else {
+            ColorRgba::new(1.0, 1.0, 1.0, 0.12)
+        },
+    );
+    if state.bt_scanning || ref_hov {
+        p.stroke_rounded_rect(
+            ref_r,
+            11.0,
+            if state.bt_scanning { cyan.with_alpha(0.75) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.30) },
+            1.0,
+        );
+    }
+    p.draw_text(
+        if state.bt_scanning { "Scanning…" } else { "Scan" },
+        ref_r,
+        9.5,
+        true,
+        0,
+        if state.bt_scanning { ColorRgba::hex_rgb(0x96F4FF, 1.0) } else { white },
+    );
+
+    if state.bt_scanning || state.bt_busy_addr.is_some() {
+        draw_scan_shimmer(p, w, phase);
+    }
 
     let mut y = 50.0;
-    for dev in state.bt_devices.iter().take(6) {
+    for (idx, dev) in state.bt_devices.iter().take(6).enumerate() {
+        let id = 10 + idx as u8;
+        let hov = state.cp_hovered == Some(id);
+        let prs = state.cp_pressed == Some(id);
+        let busy = state.bt_busy_addr == Some(dev.address);
         let row = RectF::new(14.0, y, w - 28.0, 36.0);
         p.fill_rounded_rect(
             row,
             10.0,
             if dev.connected {
-                blue.with_alpha(0.24)
+                blue.with_alpha(if hov { 0.32 } else { 0.24 })
+            } else if hov {
+                ColorRgba::new(1.0, 1.0, 1.0, 0.13)
             } else {
                 ColorRgba::new(1.0, 1.0, 1.0, 0.06)
             },
         );
+        if hov || dev.connected {
+            p.stroke_rounded_rect(
+                row,
+                10.0,
+                if dev.connected { blue.with_alpha(0.45) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.18) },
+                1.0,
+            );
+        }
         p.draw_bluetooth_icon(row.x + 18.0, row.y + 18.0, if dev.connected { blue } else { white });
         p.draw_text(&dev.name, RectF::new(row.x + 34.0, row.y + 3.0, row.w - 116.0, 17.0), 11.5, true, -1, white);
         p.draw_text_regular(
-            if dev.connected { "Connected" } else { "Paired" },
+            if busy {
+                "Updating…"
+            } else if dev.connected {
+                "Connected"
+            } else {
+                "Paired"
+            },
             RectF::new(row.x + 34.0, row.y + 19.0, row.w - 116.0, 14.0),
             9.5,
             -1,
-            if dev.connected { ColorRgba::hex_rgb(0x30D158, 1.0) } else { muted },
+            if busy {
+                cyan
+            } else if dev.connected {
+                ColorRgba::hex_rgb(0x30D158, 1.0)
+            } else {
+                muted
+            },
         );
 
-        let btn = RectF::new(row.right() - 74.0, row.y + 6.0, 68.0, 24.0);
+        let btn = squish_rect(RectF::new(row.right() - 74.0, row.y + 6.0, 68.0, 24.0), prs);
         p.fill_rounded_rect(
             btn,
             8.0,
-            if dev.connected {
-                ColorRgba::new(1.0, 1.0, 1.0, 0.16)
+            if busy {
+                cyan.with_alpha(0.32 + 0.15 * scan_pulse)
+            } else if dev.connected {
+                ColorRgba::new(1.0, 1.0, 1.0, if hov { 0.26 } else { 0.16 })
+            } else if hov {
+                ColorRgba::hex_rgb(0x2897FF, 1.0)
             } else {
                 blue
             },
         );
         p.draw_text(
-            if dev.connected { "Disconnect" } else { "Connect" },
+            if busy {
+                "Wait…"
+            } else if dev.connected {
+                "Disconnect"
+            } else {
+                "Connect"
+            },
             btn,
             9.5,
             true,
@@ -546,7 +773,13 @@ fn draw_bt_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
     }
     if state.bt_devices.is_empty() {
         p.draw_text_regular(
-            if state.bt_scanning { "Loading paired devices\u{2026}" } else { "No paired Bluetooth devices" },
+            if !state.system.bluetooth_enabled {
+                "Bluetooth is turned off"
+            } else if state.bt_scanning {
+                "Loading paired devices\u{2026}"
+            } else {
+                "No paired Bluetooth devices"
+            },
             RectF::new(16.0, 80.0, w - 32.0, 24.0),
             11.5,
             0,
@@ -554,9 +787,13 @@ fn draw_bt_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
         );
     }
 
-    let adv = RectF::new(w - 126.0, h - 32.0, 112.0, 22.0);
-    p.fill_rounded_rect(adv, 8.0, ColorRgba::new(1.0, 1.0, 1.0, 0.08));
-    p.draw_text_regular("\u{2699} More settings", adv, 10.0, 0, muted);
+    let adv = squish_rect(RectF::new(w - 126.0, h - 32.0, 112.0, 22.0), state.cp_pressed == Some(4));
+    p.fill_rounded_rect(
+        adv,
+        8.0,
+        ColorRgba::new(1.0, 1.0, 1.0, if state.cp_hovered == Some(4) { 0.18 } else { 0.08 }),
+    );
+    p.draw_text_regular("\u{2699} More settings", adv, 10.0, 0, if state.cp_hovered == Some(4) { white } else { muted });
 }
 
 // ---------------------------------------------------------------------------- Audio Output Popover
@@ -1240,7 +1477,7 @@ pub fn popover_hit_test(state: &DockState, kind: &PopoverKind, px: f32, py: f32)
             if RectF::new(92.0, 13.0, 52.0, 22.0).contains(px, py) {
                 return PopoverHit::WifiToggleRadio;
             }
-            if RectF::new(w - 94.0, 13.0, 52.0, 22.0).contains(px, py) {
+            if RectF::new(w - 110.0, 13.0, 68.0, 22.0).contains(px, py) {
                 return PopoverHit::WifiScan;
             }
             if RectF::new(w - 126.0, h - 32.0, 112.0, 22.0).contains(px, py) {
@@ -1263,7 +1500,7 @@ pub fn popover_hit_test(state: &DockState, kind: &PopoverKind, px: f32, py: f32)
             if RectF::new(108.0, 13.0, 52.0, 22.0).contains(px, py) {
                 return PopoverHit::BtToggleRadio;
             }
-            if RectF::new(w - 94.0, 13.0, 52.0, 22.0).contains(px, py) {
+            if RectF::new(w - 110.0, 13.0, 68.0, 22.0).contains(px, py) {
                 return PopoverHit::BtScan;
             }
             if RectF::new(w - 126.0, h - 32.0, 112.0, 22.0).contains(px, py) {

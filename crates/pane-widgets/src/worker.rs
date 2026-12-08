@@ -1,4 +1,6 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -99,6 +101,8 @@ impl WorkerHandle {
                 let mut last_weather = Instant::now() - Duration::from_secs(600);
                 let mut cur_lat = lat;
                 let mut cur_lon = lon;
+                let wifi_busy = Arc::new(AtomicBool::new(false));
+                let bt_busy = Arc::new(AtomicBool::new(false));
 
                 loop {
                     match cmd_rx.recv_timeout(Duration::from_millis(500)) {
@@ -141,7 +145,18 @@ impl WorkerHandle {
                         Ok(WorkerCommand::ToggleBluetooth) => {
                             telemetry.toggle_bluetooth();
                             let _ = update_tx.send(BackgroundUpdate::System(telemetry.poll()));
-                            let _ = update_tx.send(BackgroundUpdate::BtDevices(list_paired()));
+                            if !bt_busy.swap(true, Ordering::SeqCst) {
+                                let tx = update_tx.clone();
+                                let flag = bt_busy.clone();
+                                let _ = thread::Builder::new().name("pane-bt-scan".into()).spawn(move || {
+                                    unsafe {
+                                        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                                    }
+                                    let devs = list_paired();
+                                    let _ = tx.send(BackgroundUpdate::BtDevices(devs));
+                                    flag.store(false, Ordering::SeqCst);
+                                });
+                            }
                         }
                         Ok(WorkerCommand::RefreshWeather { lat, lon }) => {
                             cur_lat = lat;
@@ -155,25 +170,71 @@ impl WorkerHandle {
                             let _ = update_tx.send(BackgroundUpdate::StartIndex(index_start_menu()));
                         }
                         Ok(WorkerCommand::ScanWifi) => {
-                            let _ = update_tx.send(BackgroundUpdate::WifiNetworks(scan_wifi()));
+                            if !wifi_busy.swap(true, Ordering::SeqCst) {
+                                let tx = update_tx.clone();
+                                let flag = wifi_busy.clone();
+                                let _ = thread::Builder::new().name("pane-wifi-scan".into()).spawn(move || {
+                                    let nets = scan_wifi();
+                                    let _ = tx.send(BackgroundUpdate::WifiNetworks(nets));
+                                    flag.store(false, Ordering::SeqCst);
+                                });
+                            }
                         }
                         Ok(WorkerCommand::ConnectWifi(ssid)) => {
-                            let _ = connect_wifi(&ssid);
-                            thread::sleep(Duration::from_millis(400));
-                            let _ = update_tx.send(BackgroundUpdate::WifiNetworks(scan_wifi()));
+                            if !wifi_busy.swap(true, Ordering::SeqCst) {
+                                let tx = update_tx.clone();
+                                let flag = wifi_busy.clone();
+                                let _ = thread::Builder::new().name("pane-wifi-conn".into()).spawn(move || {
+                                    let _ = connect_wifi(&ssid);
+                                    thread::sleep(Duration::from_millis(650));
+                                    let nets = pane_win32::wifi::scan_wifi_ex(false);
+                                    let _ = tx.send(BackgroundUpdate::WifiNetworks(nets));
+                                    flag.store(false, Ordering::SeqCst);
+                                });
+                            }
                         }
                         Ok(WorkerCommand::DisconnectWifi) => {
-                            let _ = disconnect_wifi();
-                            thread::sleep(Duration::from_millis(300));
-                            let _ = update_tx.send(BackgroundUpdate::WifiNetworks(scan_wifi()));
+                            if !wifi_busy.swap(true, Ordering::SeqCst) {
+                                let tx = update_tx.clone();
+                                let flag = wifi_busy.clone();
+                                let _ = thread::Builder::new().name("pane-wifi-disc".into()).spawn(move || {
+                                    let _ = disconnect_wifi();
+                                    thread::sleep(Duration::from_millis(450));
+                                    let nets = pane_win32::wifi::scan_wifi_ex(false);
+                                    let _ = tx.send(BackgroundUpdate::WifiNetworks(nets));
+                                    flag.store(false, Ordering::SeqCst);
+                                });
+                            }
                         }
                         Ok(WorkerCommand::ScanBluetooth) => {
-                            let _ = update_tx.send(BackgroundUpdate::BtDevices(list_paired()));
+                            if !bt_busy.swap(true, Ordering::SeqCst) {
+                                let tx = update_tx.clone();
+                                let flag = bt_busy.clone();
+                                let _ = thread::Builder::new().name("pane-bt-scan".into()).spawn(move || {
+                                    unsafe {
+                                        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                                    }
+                                    let devs = list_paired();
+                                    let _ = tx.send(BackgroundUpdate::BtDevices(devs));
+                                    flag.store(false, Ordering::SeqCst);
+                                });
+                            }
                         }
                         Ok(WorkerCommand::SetBtConnection { address, connect }) => {
-                            let _ = set_device_connection(address, connect);
-                            thread::sleep(Duration::from_millis(400));
-                            let _ = update_tx.send(BackgroundUpdate::BtDevices(list_paired()));
+                            if !bt_busy.swap(true, Ordering::SeqCst) {
+                                let tx = update_tx.clone();
+                                let flag = bt_busy.clone();
+                                let _ = thread::Builder::new().name("pane-bt-conn".into()).spawn(move || {
+                                    unsafe {
+                                        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                                    }
+                                    let _ = set_device_connection(address, connect);
+                                    thread::sleep(Duration::from_millis(500));
+                                    let devs = list_paired();
+                                    let _ = tx.send(BackgroundUpdate::BtDevices(devs));
+                                    flag.store(false, Ordering::SeqCst);
+                                });
+                            }
                         }
                         Ok(WorkerCommand::ListAudioDevices) => {
                             let _ = update_tx.send(BackgroundUpdate::AudioDevices(list_output_devices()));
