@@ -4,6 +4,7 @@ use std::time::Instant;
 use crate::animation::AnimationClock;
 use crate::config::AppConfig;
 use crate::layout::{DockLayout, HitTarget};
+use crate::theme::ColorRgba;
 use crate::widget_trait::WidgetCategory;
 
 #[derive(Debug, Clone, Default)]
@@ -47,6 +48,16 @@ pub struct AppEntry {
     pub icon: Option<Arc<IconRgba>>,
     /// Unread count parsed from a leading `(N)` in the window title (0 = none)
     pub badge: u32,
+    /// All open top-level windows belonging to this app: `(hwnd_raw, title)`.
+    pub windows: Vec<(isize, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrayAppEntry {
+    pub name: String,
+    pub exe_path: String,
+    pub hwnd: isize,
+    pub icon: Option<Arc<IconRgba>>,
 }
 
 #[derive(Debug, Clone)]
@@ -216,6 +227,9 @@ pub enum PopoverKind {
     Bluetooth,
     AudioOutput,
     ControlPanel,
+    TrayOverflow,
+    Clipboard,
+    QuickNote,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +286,11 @@ pub struct DockState {
     pub bt_scanning: bool,
     pub bt_busy_addr: Option<u64>,
     pub audio_devices: Vec<AudioDevice>,
+    pub tray_apps: Vec<TrayAppEntry>,
+    pub clipboard_history: Vec<String>,
+    pub clipboard_copied_idx: Option<(usize, Instant)>,
+    pub wallpaper_accent: Option<ColorRgba>,
+    pub quick_note_input: String,
     /// (power action, armed-at): destructive actions need a second click within 3s
     pub power_armed: Option<(u8, Instant)>,
     pub media_updated: Instant,
@@ -320,6 +339,11 @@ impl DockState {
             bt_scanning: false,
             bt_busy_addr: None,
             audio_devices: Vec::new(),
+            tray_apps: Vec::new(),
+            clipboard_history: Vec::new(),
+            clipboard_copied_idx: None,
+            wallpaper_accent: None,
+            quick_note_input: String::new(),
             power_armed: None,
             media_updated: Instant::now(),
             file_shelf: Vec::new(),

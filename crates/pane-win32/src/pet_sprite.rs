@@ -1,12 +1,15 @@
 use pane_core::{IconRgba, PetSprite};
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory, IWICPalette,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapSource, IWICImagingFactory,
+    IWICPalette, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
+    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
-/// Output sprite edge in pixels (single small premultiplied bitmap ≈ 144 KB).
-const SPRITE_PX: usize = 192;
+/// Output sprite edge in pixels (128x128 premultiplied BGRA = 64 KB).
+const SPRITE_PX: usize = 128;
+/// Cap intermediate decode size to 256px via WIC scaler so high-res PNGs never allocate megabytes of RAM.
+const MAX_DECODE_PX: u32 = 256;
 
 /// Eye anchors as fractions of the ORIGINAL mascot image (used to place the cyan eye glow).
 const EYE_L: (f32, f32) = (0.481, 0.426);
@@ -27,9 +30,29 @@ fn decode_bgra(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
             .ok()?;
         let frame = decoder.GetFrame(0).ok()?;
+        let (mut orig_w, mut orig_h) = (0u32, 0u32);
+        frame.GetSize(&mut orig_w, &mut orig_h).ok()?;
+        if orig_w == 0 || orig_h == 0 || orig_w > 8192 || orig_h > 8192 {
+            return None;
+        }
+
+        // Downscale via WIC before copying to CPU memory so we never allocate a multi-MB raw buffer
+        let src: IWICBitmapSource = if orig_w > MAX_DECODE_PX || orig_h > MAX_DECODE_PX {
+            let scale = MAX_DECODE_PX as f32 / orig_w.max(orig_h) as f32;
+            let tw = ((orig_w as f32 * scale).round() as u32).max(1);
+            let th = ((orig_h as f32 * scale).round() as u32).max(1);
+            let scaler = factory.CreateBitmapScaler().ok()?;
+            scaler
+                .Initialize(&frame, tw, th, WICBitmapInterpolationModeFant)
+                .ok()?;
+            scaler.into()
+        } else {
+            frame.into()
+        };
+
         let conv = factory.CreateFormatConverter().ok()?;
         conv.Initialize(
-            &frame,
+            &src,
             &GUID_WICPixelFormat32bppBGRA,
             WICBitmapDitherTypeNone,
             None::<&IWICPalette>,
@@ -39,7 +62,7 @@ fn decode_bgra(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         .ok()?;
         let (mut w, mut h) = (0u32, 0u32);
         conv.GetSize(&mut w, &mut h).ok()?;
-        if w == 0 || h == 0 || w > 8192 || h > 8192 {
+        if w == 0 || h == 0 {
             return None;
         }
         let mut buf = vec![0u8; (w * h * 4) as usize];

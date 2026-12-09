@@ -6,6 +6,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 pub const HOTKEY_ID_TOGGLE_DOCK: i32 = 1;
 pub const HOTKEY_ID_OPEN_PICKER: i32 = 2;
+pub const HOTKEY_ID_CLIPBOARD: i32 = 3;
 
 pub struct HotkeyManager {
     hwnd: HWND,

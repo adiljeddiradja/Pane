@@ -3,8 +3,10 @@ pub mod apps;
 pub mod audio;
 pub mod backdrop_capture;
 pub mod bluetooth;
+pub mod clipboard;
 pub mod dpapi;
 pub mod dwm;
+pub mod failsafe;
 pub mod fullscreen;
 pub mod hotkey;
 pub mod http;
@@ -18,6 +20,8 @@ pub mod startup;
 pub mod system_info;
 pub mod taskbar;
 pub mod tray;
+pub mod tray_overflow;
+pub mod wallpaper;
 pub mod wifi;
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {

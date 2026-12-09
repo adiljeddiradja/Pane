@@ -127,6 +127,10 @@ pub struct AppConfig {
     pub auto_hide: bool,
     #[serde(default = "default_true")]
     pub island_enabled: bool,
+    #[serde(default = "default_true")]
+    pub adaptive_wallpaper_tint: bool,
+    #[serde(default)]
+    pub active_preset: Option<String>,
     pub hotkey_toggle_dock: String,
     pub hotkey_open_picker: String,
     pub weather_city: String,
@@ -177,6 +181,8 @@ impl Default for AppConfig {
             locked: false,
             auto_hide: true,
             island_enabled: true,
+            adaptive_wallpaper_tint: true,
+            active_preset: Some("default".to_string()),
             hotkey_toggle_dock: "Alt+Space".to_string(),
             hotkey_open_picker: "Ctrl+Alt+W".to_string(),
             weather_city: "Jakarta".to_string(),

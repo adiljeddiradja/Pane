@@ -1,6 +1,6 @@
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pane_core::SystemSnapshot;
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
@@ -35,6 +35,8 @@ pub struct SystemTelemetry {
     prev_rx: u64,
     prev_tx: u64,
     prev_time: Instant,
+    last_disk_check: Instant,
+    last_radio_check: Instant,
     snapshot: SystemSnapshot,
 }
 
@@ -42,6 +44,7 @@ impl SystemTelemetry {
     pub fn new() -> Self {
         let (idle, kernel, user) = read_cpu_times();
         let (rx, tx) = read_network_bytes();
+        let past = Instant::now() - Duration::from_secs(60);
         let mut s = Self {
             prev_idle: idle,
             prev_kernel: kernel,
@@ -49,6 +52,8 @@ impl SystemTelemetry {
             prev_rx: rx,
             prev_tx: tx,
             prev_time: Instant::now(),
+            last_disk_check: past,
+            last_radio_check: past,
             snapshot: SystemSnapshot::default(),
         };
         s.snapshot.brightness_percent = read_monitor_brightness().unwrap_or(70);
@@ -94,24 +99,27 @@ impl SystemTelemetry {
             }
         }
 
-        // 2b. Real Disk Space on C:\
-        unsafe {
-            let mut free_avail = 0u64;
-            let mut total_bytes = 0u64;
-            let mut total_free = 0u64;
-            if GetDiskFreeSpaceExW(
-                w!("C:\\"),
-                Some(&mut free_avail),
-                Some(&mut total_bytes),
-                Some(&mut total_free),
-            )
-            .is_ok()
-                && total_bytes > 0
-            {
-                let gb = 1024.0 * 1024.0 * 1024.0;
-                self.snapshot.disk_total_gb = (total_bytes as f64 / gb) as f32;
-                self.snapshot.disk_used_gb =
-                    ((total_bytes.saturating_sub(total_free)) as f64 / gb) as f32;
+        // 2b. Real Disk Space on C:\ (throttled to every 30s)
+        if now.duration_since(self.last_disk_check) >= Duration::from_secs(30) {
+            self.last_disk_check = now;
+            unsafe {
+                let mut free_avail = 0u64;
+                let mut total_bytes = 0u64;
+                let mut total_free = 0u64;
+                if GetDiskFreeSpaceExW(
+                    w!("C:\\"),
+                    Some(&mut free_avail),
+                    Some(&mut total_bytes),
+                    Some(&mut total_free),
+                )
+                .is_ok()
+                    && total_bytes > 0
+                {
+                    let gb = 1024.0 * 1024.0 * 1024.0;
+                    self.snapshot.disk_total_gb = (total_bytes as f64 / gb) as f32;
+                    self.snapshot.disk_used_gb =
+                        ((total_bytes.saturating_sub(total_free)) as f64 / gb) as f32;
+                }
             }
         }
 
@@ -142,13 +150,16 @@ impl SystemTelemetry {
         // 5. Thermal estimate scaled smoothly from CPU load (without requiring admin ring0 driver)
         self.snapshot.cpu_temp_c = 42.0 + (self.snapshot.cpu_percent as f32) * 0.42;
 
-        // 6. Real Wi-Fi / Bluetooth radio state (Windows.Devices.Radios)
-        let (wifi, bt) = read_radio_states();
-        if let Some(on) = wifi {
-            self.snapshot.wifi_enabled = on;
-        }
-        if let Some(on) = bt {
-            self.snapshot.bluetooth_enabled = on;
+        // 6. Real Wi-Fi / Bluetooth radio state (throttled to every 10s to avoid WinRT RPC overhead)
+        if now.duration_since(self.last_radio_check) >= Duration::from_secs(10) {
+            self.last_radio_check = now;
+            let (wifi, bt) = read_radio_states();
+            if let Some(on) = wifi {
+                self.snapshot.wifi_enabled = on;
+            }
+            if let Some(on) = bt {
+                self.snapshot.bluetooth_enabled = on;
+            }
         }
 
         self.snapshot.clone()

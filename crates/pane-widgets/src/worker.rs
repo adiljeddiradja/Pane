@@ -17,8 +17,13 @@ use pane_win32::screen_time::ScreenTimeTracker;
 use pane_win32::startmenu::index_start_menu;
 use pane_win32::system_info::SystemTelemetry;
 use pane_win32::wifi::{connect_wifi, disconnect_wifi, scan_wifi};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+/// Custom Win32 message posted to the main dock window whenever the background
+/// worker pushes a new update, enabling purely event-driven UI rendering.
+pub const WM_APP_WORKER_UPDATE: u32 = 0x8000 + 1;
 
 #[derive(Debug, Clone)]
 pub enum BackgroundUpdate {
@@ -88,17 +93,26 @@ impl WorkerHandle {
                 let mut pinned_apps = initial_pinned;
                 let mut unpinned_apps = initial_unpinned;
 
-                // Initial Start Menu index on background thread + pre-warm icons so Start search is 0ms instant
+                // Helper to send a background update AND wake the UI thread via PostMessageW
+                let notify_ui = |upd: BackgroundUpdate| {
+                    if update_tx.send(upd).is_ok() && !own_hwnd.0.is_null() {
+                        unsafe {
+                            let _ = PostMessageW(own_hwnd, WM_APP_WORKER_UPDATE, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                };
+
+                // Initial Start Menu index on background thread (icons extracted lazily on demand to save RAM)
                 let start_entries = index_start_menu();
-                let _ = update_tx.send(BackgroundUpdate::StartIndex(start_entries.clone()));
-                for entry in start_entries.iter().take(48) {
-                    let _ = pane_win32::apps::cached_icon(&entry.name.to_lowercase(), 0, &entry.path);
-                }
+                notify_ui(BackgroundUpdate::StartIndex(start_entries));
 
                 let mut last_sys = Instant::now() - Duration::from_secs(10);
                 let mut last_apps = Instant::now() - Duration::from_secs(10);
+                let mut last_media = Instant::now() - Duration::from_secs(10);
                 let mut last_st = Instant::now();
-                let mut last_weather = Instant::now() - Duration::from_secs(600);
+                let mut last_weather = Instant::now() - Duration::from_secs(1800);
+                let mut prev_apps_sig: Vec<(String, isize, bool, bool, u32, usize)> = Vec::new();
+                let mut prev_media_sig: Option<(bool, String, String, u8, bool, i32, i32)> = None;
                 let mut cur_lat = lat;
                 let mut cur_lon = lon;
                 let wifi_busy = Arc::new(AtomicBool::new(false));
@@ -108,26 +122,36 @@ impl WorkerHandle {
                     match cmd_rx.recv_timeout(Duration::from_millis(500)) {
                         Ok(WorkerCommand::SetVolume(v)) => {
                             audio.set_volume(v);
-                            let _ = update_tx.send(BackgroundUpdate::Media(audio.poll_snapshot()));
+                            let snap = audio.poll_snapshot();
+                            prev_media_sig = Some(media_sig(&snap));
+                            notify_ui(BackgroundUpdate::Media(snap));
                         }
                         Ok(WorkerCommand::ToggleMute) => {
                             audio.toggle_mute();
-                            let _ = update_tx.send(BackgroundUpdate::Media(audio.poll_snapshot()));
+                            let snap = audio.poll_snapshot();
+                            prev_media_sig = Some(media_sig(&snap));
+                            notify_ui(BackgroundUpdate::Media(snap));
                         }
                         Ok(WorkerCommand::TogglePlayPause) => {
                             audio.toggle_play_pause();
                             thread::sleep(Duration::from_millis(120));
-                            let _ = update_tx.send(BackgroundUpdate::Media(audio.poll_snapshot()));
+                            let snap = audio.poll_snapshot();
+                            prev_media_sig = Some(media_sig(&snap));
+                            notify_ui(BackgroundUpdate::Media(snap));
                         }
                         Ok(WorkerCommand::SkipNext) => {
                             audio.skip_next();
                             thread::sleep(Duration::from_millis(150));
-                            let _ = update_tx.send(BackgroundUpdate::Media(audio.poll_snapshot()));
+                            let snap = audio.poll_snapshot();
+                            prev_media_sig = Some(media_sig(&snap));
+                            notify_ui(BackgroundUpdate::Media(snap));
                         }
                         Ok(WorkerCommand::SkipPrev) => {
                             audio.skip_prev();
                             thread::sleep(Duration::from_millis(150));
-                            let _ = update_tx.send(BackgroundUpdate::Media(audio.poll_snapshot()));
+                            let snap = audio.poll_snapshot();
+                            prev_media_sig = Some(media_sig(&snap));
+                            notify_ui(BackgroundUpdate::Media(snap));
                         }
                         Ok(WorkerCommand::SetBrightness(p)) => {
                             // Coalesce queued slider drags so we always apply the latest brightness immediately
@@ -136,24 +160,25 @@ impl WorkerHandle {
                                 latest = next_p;
                             }
                             telemetry.set_brightness(latest);
-                            let _ = update_tx.send(BackgroundUpdate::System(telemetry.poll()));
+                            notify_ui(BackgroundUpdate::System(telemetry.poll()));
                         }
                         Ok(WorkerCommand::ToggleWifi) => {
                             telemetry.toggle_wifi();
-                            let _ = update_tx.send(BackgroundUpdate::System(telemetry.poll()));
+                            notify_ui(BackgroundUpdate::System(telemetry.poll()));
                         }
                         Ok(WorkerCommand::ToggleBluetooth) => {
                             telemetry.toggle_bluetooth();
-                            let _ = update_tx.send(BackgroundUpdate::System(telemetry.poll()));
+                            notify_ui(BackgroundUpdate::System(telemetry.poll()));
                             if !bt_busy.swap(true, Ordering::SeqCst) {
                                 let tx = update_tx.clone();
                                 let flag = bt_busy.clone();
+                                let hwnd_raw = own_hwnd_raw;
                                 let _ = thread::Builder::new().name("pane-bt-scan".into()).spawn(move || {
                                     unsafe {
                                         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                                     }
                                     let devs = list_paired();
-                                    let _ = tx.send(BackgroundUpdate::BtDevices(devs));
+                                    send_and_wake(&tx, hwnd_raw, BackgroundUpdate::BtDevices(devs));
                                     flag.store(false, Ordering::SeqCst);
                                 });
                             }
@@ -162,20 +187,21 @@ impl WorkerHandle {
                             cur_lat = lat;
                             cur_lon = lon;
                             if let Some(fc) = fetch_open_meteo(cur_lat, cur_lon) {
-                                let _ = update_tx.send(BackgroundUpdate::Weather(fc));
+                                notify_ui(BackgroundUpdate::Weather(fc));
                             }
                             last_weather = Instant::now();
                         }
                         Ok(WorkerCommand::IndexStartMenu) => {
-                            let _ = update_tx.send(BackgroundUpdate::StartIndex(index_start_menu()));
+                            notify_ui(BackgroundUpdate::StartIndex(index_start_menu()));
                         }
                         Ok(WorkerCommand::ScanWifi) => {
                             if !wifi_busy.swap(true, Ordering::SeqCst) {
                                 let tx = update_tx.clone();
                                 let flag = wifi_busy.clone();
+                                let hwnd_raw = own_hwnd_raw;
                                 let _ = thread::Builder::new().name("pane-wifi-scan".into()).spawn(move || {
                                     let nets = scan_wifi();
-                                    let _ = tx.send(BackgroundUpdate::WifiNetworks(nets));
+                                    send_and_wake(&tx, hwnd_raw, BackgroundUpdate::WifiNetworks(nets));
                                     flag.store(false, Ordering::SeqCst);
                                 });
                             }
@@ -184,11 +210,12 @@ impl WorkerHandle {
                             if !wifi_busy.swap(true, Ordering::SeqCst) {
                                 let tx = update_tx.clone();
                                 let flag = wifi_busy.clone();
+                                let hwnd_raw = own_hwnd_raw;
                                 let _ = thread::Builder::new().name("pane-wifi-conn".into()).spawn(move || {
                                     let _ = connect_wifi(&ssid);
                                     thread::sleep(Duration::from_millis(650));
                                     let nets = pane_win32::wifi::scan_wifi_ex(false);
-                                    let _ = tx.send(BackgroundUpdate::WifiNetworks(nets));
+                                    send_and_wake(&tx, hwnd_raw, BackgroundUpdate::WifiNetworks(nets));
                                     flag.store(false, Ordering::SeqCst);
                                 });
                             }
@@ -197,11 +224,12 @@ impl WorkerHandle {
                             if !wifi_busy.swap(true, Ordering::SeqCst) {
                                 let tx = update_tx.clone();
                                 let flag = wifi_busy.clone();
+                                let hwnd_raw = own_hwnd_raw;
                                 let _ = thread::Builder::new().name("pane-wifi-disc".into()).spawn(move || {
                                     let _ = disconnect_wifi();
                                     thread::sleep(Duration::from_millis(450));
                                     let nets = pane_win32::wifi::scan_wifi_ex(false);
-                                    let _ = tx.send(BackgroundUpdate::WifiNetworks(nets));
+                                    send_and_wake(&tx, hwnd_raw, BackgroundUpdate::WifiNetworks(nets));
                                     flag.store(false, Ordering::SeqCst);
                                 });
                             }
@@ -210,12 +238,13 @@ impl WorkerHandle {
                             if !bt_busy.swap(true, Ordering::SeqCst) {
                                 let tx = update_tx.clone();
                                 let flag = bt_busy.clone();
+                                let hwnd_raw = own_hwnd_raw;
                                 let _ = thread::Builder::new().name("pane-bt-scan".into()).spawn(move || {
                                     unsafe {
                                         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                                     }
                                     let devs = list_paired();
-                                    let _ = tx.send(BackgroundUpdate::BtDevices(devs));
+                                    send_and_wake(&tx, hwnd_raw, BackgroundUpdate::BtDevices(devs));
                                     flag.store(false, Ordering::SeqCst);
                                 });
                             }
@@ -224,6 +253,7 @@ impl WorkerHandle {
                             if !bt_busy.swap(true, Ordering::SeqCst) {
                                 let tx = update_tx.clone();
                                 let flag = bt_busy.clone();
+                                let hwnd_raw = own_hwnd_raw;
                                 let _ = thread::Builder::new().name("pane-bt-conn".into()).spawn(move || {
                                     unsafe {
                                         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -231,30 +261,30 @@ impl WorkerHandle {
                                     let _ = set_device_connection(address, connect);
                                     thread::sleep(Duration::from_millis(500));
                                     let devs = list_paired();
-                                    let _ = tx.send(BackgroundUpdate::BtDevices(devs));
+                                    send_and_wake(&tx, hwnd_raw, BackgroundUpdate::BtDevices(devs));
                                     flag.store(false, Ordering::SeqCst);
                                 });
                             }
                         }
                         Ok(WorkerCommand::ListAudioDevices) => {
-                            let _ = update_tx.send(BackgroundUpdate::AudioDevices(list_output_devices()));
+                            notify_ui(BackgroundUpdate::AudioDevices(list_output_devices()));
                         }
                         Ok(WorkerCommand::SetAudioOutput(id)) => {
                             if set_default_output(&id) {
                                 audio.refresh_endpoint();
                             }
-                            let _ = update_tx.send(BackgroundUpdate::AudioDevices(list_output_devices()));
-                            let _ = update_tx.send(BackgroundUpdate::Media(audio.poll_snapshot()));
+                            notify_ui(BackgroundUpdate::AudioDevices(list_output_devices()));
+                            let snap = audio.poll_snapshot();
+                            prev_media_sig = Some(media_sig(&snap));
+                            notify_ui(BackgroundUpdate::Media(snap));
                         }
                         Ok(WorkerCommand::UpdatePinned { pinned, unpinned }) => {
                             pinned_apps = pinned;
                             unpinned_apps = unpinned;
                             last_apps = Instant::now();
-                            let _ = update_tx.send(BackgroundUpdate::Apps(collect_dock_apps(
-                                own_hwnd,
-                                &pinned_apps,
-                                &unpinned_apps,
-                            )));
+                            let apps = collect_dock_apps(own_hwnd, &pinned_apps, &unpinned_apps);
+                            prev_apps_sig = apps_sig(&apps);
+                            notify_ui(BackgroundUpdate::Apps(apps));
                         }
                         Ok(WorkerCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                             screen_time.save();
@@ -264,29 +294,42 @@ impl WorkerHandle {
                     }
 
                     let now = Instant::now();
-                    if now.duration_since(last_apps) >= Duration::from_millis(1200) {
+                    // Running apps & HICON cache: check every 500ms, only notify UI when changed
+                    if now.duration_since(last_apps) >= Duration::from_millis(500) {
                         last_apps = now;
-                        let _ = update_tx.send(BackgroundUpdate::Apps(collect_dock_apps(
-                            own_hwnd,
-                            &pinned_apps,
-                            &unpinned_apps,
-                        )));
-                        let _ = update_tx.send(BackgroundUpdate::Media(audio.poll_snapshot()));
+                        let apps = collect_dock_apps(own_hwnd, &pinned_apps, &unpinned_apps);
+                        let sig = apps_sig(&apps);
+                        if sig != prev_apps_sig {
+                            prev_apps_sig = sig;
+                            notify_ui(BackgroundUpdate::Apps(apps));
+                        }
                     }
-                    if now.duration_since(last_sys) >= Duration::from_secs(2) {
+                    // SMTC / Media: event-driven WinRT handlers checked at >= 1000ms, only notify UI when changed
+                    if now.duration_since(last_media) >= Duration::from_millis(1000) {
+                        last_media = now;
+                        let snap = audio.poll_snapshot();
+                        let sig = media_sig(&snap);
+                        if prev_media_sig.as_ref() != Some(&sig) {
+                            prev_media_sig = Some(sig);
+                            notify_ui(BackgroundUpdate::Media(snap));
+                        }
+                    }
+                    // System telemetry (CPU / RAM / Network speed): every 1500ms
+                    if now.duration_since(last_sys) >= Duration::from_millis(1500) {
                         last_sys = now;
-                        let _ = update_tx.send(BackgroundUpdate::System(telemetry.poll()));
+                        notify_ui(BackgroundUpdate::System(telemetry.poll()));
                     }
-                    if now.duration_since(last_st) >= Duration::from_secs(3) {
+                    // Screen time tracker: every 5s
+                    if now.duration_since(last_st) >= Duration::from_secs(5) {
                         let secs = now.duration_since(last_st).as_secs().max(1);
                         last_st = now;
-                        let _ = update_tx
-                            .send(BackgroundUpdate::ScreenTime(screen_time.record_interval(secs)));
+                        notify_ui(BackgroundUpdate::ScreenTime(screen_time.record_interval(secs)));
                     }
-                    if now.duration_since(last_weather) >= Duration::from_secs(600) {
+                    // Weather: startup + every 30 minutes (or manual refresh)
+                    if now.duration_since(last_weather) >= Duration::from_secs(1800) {
                         last_weather = now;
                         if let Some(fc) = fetch_open_meteo(cur_lat, cur_lon) {
-                            let _ = update_tx.send(BackgroundUpdate::Weather(fc));
+                            notify_ui(BackgroundUpdate::Weather(fc));
                         }
                     }
                 }
@@ -294,6 +337,42 @@ impl WorkerHandle {
 
         Self { cmd_tx, update_rx }
     }
+}
+
+fn send_and_wake(tx: &Sender<BackgroundUpdate>, own_hwnd_raw: isize, upd: BackgroundUpdate) {
+    if tx.send(upd).is_ok() && own_hwnd_raw != 0 {
+        unsafe {
+            let hwnd = HWND(own_hwnd_raw as *mut core::ffi::c_void);
+            let _ = PostMessageW(hwnd, WM_APP_WORKER_UPDATE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn apps_sig(apps: &[AppEntry]) -> Vec<(String, isize, bool, bool, u32, usize)> {
+    apps.iter()
+        .map(|a| {
+            (
+                a.name.clone(),
+                a.hwnd,
+                a.is_running,
+                a.is_active,
+                a.badge,
+                a.windows.len(),
+            )
+        })
+        .collect()
+}
+
+fn media_sig(m: &MediaSnapshot) -> (bool, String, String, u8, bool, i32, i32) {
+    (
+        m.playing,
+        m.title.clone(),
+        m.artist.clone(),
+        m.volume_percent,
+        m.muted,
+        if m.playing { m.position_secs.floor() as i32 } else { 0 },
+        m.duration_secs.floor() as i32,
+    )
 }
 
 fn wmo_code_to_label(code: i64) -> &'static str {

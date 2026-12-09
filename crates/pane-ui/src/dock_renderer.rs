@@ -99,13 +99,21 @@ pub fn render_dock(
                     (tokens.dock_bg.a * 1.15).clamp(0.32, 0.92),
                 );
                 painter.fill_rounded_rect_vgrad(cap, radius, top_bg, bot_bg);
-                // Delicate single Fresnel rim (only when shader didn't already draw it)
+                // Delicate single Fresnel rim (tinted with Chameleon Glass wallpaper accent when enabled)
+                let rim_top = if state.config.adaptive_wallpaper_tint {
+                    state
+                        .wallpaper_accent
+                        .map(|c| c.with_alpha(0.50))
+                        .unwrap_or(ColorRgba::new(1.0, 1.0, 1.0, 0.22))
+                } else {
+                    ColorRgba::new(1.0, 1.0, 1.0, 0.22)
+                };
                 painter.stroke_rounded_rect_vgrad(
                     RectF::new(cap.x + 0.5, cap.y + 0.5, cap.w - 1.0, cap.h - 1.0),
                     radius,
-                    ColorRgba::new(1.0, 1.0, 1.0, 0.22),
+                    rim_top,
                     ColorRgba::new(1.0, 1.0, 1.0, 0.07),
-                    0.75,
+                    0.85,
                 );
             }
 
@@ -172,6 +180,28 @@ pub fn render_dock(
                 }
             }
 
+            // System Tray Overflow chevron (`^`) button
+            if let Some(tb) = state.layout.tray_overflow_btn {
+                let is_hov = matches!(state.hover_target, HitTarget::TrayOverflow);
+                let is_open = matches!(state.active_popover, Some(pane_core::PopoverKind::TrayOverflow));
+                painter.fill_rounded_rect(
+                    tb,
+                    tb.h * 0.5,
+                    if is_open {
+                        ColorRgba::hex_rgb(0x0A84FF, 0.85)
+                    } else if is_hov {
+                        tokens.card_bg_hover
+                    } else {
+                        tokens.card_bg
+                    },
+                );
+                let cx = tb.x + tb.w * 0.5;
+                let cy = tb.y + tb.h * 0.5;
+                let fg = ColorRgba::hex_rgb(0xFFFFFF, 0.92);
+                painter.draw_line(cx - 4.2, cy + 2.0, cx, cy - 2.4, fg, 1.5);
+                painter.draw_line(cx, cy - 2.4, cx + 4.2, cy + 2.0, fg, 1.5);
+            }
+
             // Liquid Glass Control Panel button (macOS Control Center dual-slider icon)
             if let Some(cb) = state.layout.control_panel_btn {
                 let is_hov = matches!(state.hover_target, HitTarget::ControlPanelButton);
@@ -210,7 +240,7 @@ pub fn render_dock(
                         tokens.card_bg
                     },
                 );
-                painter.draw_text("\u{2699}", gb, 14.0, false, 0, tokens.text_primary);
+                painter.draw_ios_gear(gb.x + gb.w * 0.5, gb.y + gb.h * 0.5, 6.2, tokens.text_primary);
             }
 
             if let Some(drag) = &state.drag {

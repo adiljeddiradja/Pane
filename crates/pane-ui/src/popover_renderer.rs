@@ -20,6 +20,9 @@ pub fn popover_size(kind: &PopoverKind) -> (f32, f32) {
         PopoverKind::Wifi | PopoverKind::Bluetooth => (310.0, 330.0),
         PopoverKind::AudioOutput => (310.0, 280.0),
         PopoverKind::ControlPanel => (344.0, 554.0),
+        PopoverKind::TrayOverflow => (310.0, 310.0),
+        PopoverKind::Clipboard => (340.0, 360.0),
+        PopoverKind::QuickNote => (310.0, 168.0),
         _ => (380.0, 320.0),
     }
 }
@@ -67,6 +70,12 @@ pub enum PopoverHit {
     CpTogglePomodoro,
     CpLaunchCalc,
     CpScreenshot,
+    TrayFocusApp(usize),
+    TrayRefresh,
+    TrayOpenSettings,
+    ClipboardCopy(usize),
+    ClipboardClearAll,
+    QuickNoteSave,
 }
 
 fn todays_events(state: &DockState) -> Vec<(usize, &CalendarEvent)> {
@@ -201,7 +210,14 @@ pub fn render_popover(
 
         // ControlPanel floats individual Liquid Glass pills & circles directly over desktop (no outer box, like macOS Tahoe)
         if !matches!(kind, PopoverKind::ControlPanel) {
-            let is_conn = matches!(kind, PopoverKind::Wifi | PopoverKind::Bluetooth);
+            let is_conn = matches!(
+                kind,
+                PopoverKind::Wifi
+                    | PopoverKind::Bluetooth
+                    | PopoverKind::TrayOverflow
+                    | PopoverKind::Clipboard
+                    | PopoverKind::QuickNote
+            );
             let bg = if is_conn {
                 ColorRgba::new(13.0 / 255.0, 16.0 / 255.0, 24.0 / 255.0, 0.92 * pop_t)
             } else {
@@ -225,7 +241,12 @@ pub fn render_popover(
                 cr,
                 ColorRgba::new(1.0, 1.0, 1.0, if close_hov { 0.22 } else { 0.10 } * pop_t),
             );
-            painter.draw_text("\u{00D7}", close_r, 15.0, true, 0, ColorRgba::hex_rgb(0xFFFFFF, 0.92 * pop_t));
+            painter.draw_ios_close(
+                close_r.x + 12.0,
+                close_r.y + 12.0,
+                4.0,
+                ColorRgba::hex_rgb(0xFFFFFF, 0.92 * pop_t),
+            );
         }
 
         match kind {
@@ -241,6 +262,9 @@ pub fn render_popover(
             PopoverKind::ScreenTime => draw_screentime_popover(&painter, state, w),
             PopoverKind::Media => draw_media_popover(&painter, state, w),
             PopoverKind::ControlPanel => draw_control_panel_popover(&painter, state, w, h),
+            PopoverKind::TrayOverflow => draw_tray_overflow_popover(&painter, state, w, h),
+            PopoverKind::Clipboard => draw_clipboard_popover(&painter, state, w, h),
+            PopoverKind::QuickNote => draw_quick_note_popover(&painter, state, w, h),
         }
 
         surface.d2d_ctx.SetTransform(&Matrix3x2::identity());
@@ -323,8 +347,7 @@ fn draw_start_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) 
                 1.0,
             );
         } else {
-            let ch_s = app.name.chars().next().unwrap_or('A').to_uppercase().to_string();
-            p.draw_text(&ch_s, tile, 12.5, true, 0, white);
+            p.draw_ios_app_fallback_icon(tile, &app.name, &app.path);
         }
         p.draw_text_regular(
             &app.name,
@@ -377,8 +400,9 @@ fn draw_start_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) 
                 ColorRgba::new(1.0, 1.0, 1.0, 0.08)
             },
         );
+        p.draw_ios_power(r.x + 18.0, r.y + r.h * 0.5, 5.2, idx as u8, if is_armed { white } else { *col });
         let text = if is_armed { "Confirm?" } else { *lbl };
-        p.draw_text(text, r, 11.0, true, 0, white);
+        p.draw_text(text, RectF::new(r.x + 28.0, r.y, r.w - 32.0, r.h), 10.8, true, -1, white);
     }
 }
 
@@ -507,13 +531,21 @@ fn draw_wifi_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
             1.0,
         );
     }
+    let scan_fg = if state.wifi_scanning { ColorRgba::hex_rgb(0x96F4FF, 1.0) } else { white };
+    p.draw_ios_refresh(
+        ref_r.x + 13.0,
+        ref_r.y + ref_r.h * 0.5,
+        4.4,
+        scan_fg,
+        if state.wifi_scanning { phase * 2.4 } else { -0.4 },
+    );
     p.draw_text(
-        if state.wifi_scanning { "Scanning…" } else { "Scan" },
-        ref_r,
+        if state.wifi_scanning { "Scan…" } else { "Scan" },
+        RectF::new(ref_r.x + 20.0, ref_r.y, ref_r.w - 22.0, ref_r.h),
         9.5,
         true,
         0,
-        if state.wifi_scanning { ColorRgba::hex_rgb(0x96F4FF, 1.0) } else { white },
+        scan_fg,
     );
 
     if state.wifi_scanning || state.wifi_busy_ssid.is_some() {
@@ -623,7 +655,9 @@ fn draw_wifi_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
         8.0,
         ColorRgba::new(1.0, 1.0, 1.0, if state.cp_hovered == Some(4) { 0.18 } else { 0.08 }),
     );
-    p.draw_text_regular("\u{2699} More settings", adv, 10.0, 0, if state.cp_hovered == Some(4) { white } else { muted });
+    let adv_fg = if state.cp_hovered == Some(4) { white } else { muted };
+    p.draw_ios_gear(adv.x + 14.0, adv.y + adv.h * 0.5, 4.6, adv_fg);
+    p.draw_text_regular("More settings", RectF::new(adv.x + 22.0, adv.y, adv.w - 24.0, adv.h), 10.0, -1, adv_fg);
 }
 
 // ---------------------------------------------------------------------------- Bluetooth Popover
@@ -680,13 +714,21 @@ fn draw_bt_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
             1.0,
         );
     }
+    let scan_fg = if state.bt_scanning { ColorRgba::hex_rgb(0x96F4FF, 1.0) } else { white };
+    p.draw_ios_refresh(
+        ref_r.x + 13.0,
+        ref_r.y + ref_r.h * 0.5,
+        4.4,
+        scan_fg,
+        if state.bt_scanning { phase * 2.4 } else { -0.4 },
+    );
     p.draw_text(
-        if state.bt_scanning { "Scanning…" } else { "Scan" },
-        ref_r,
+        if state.bt_scanning { "Scan…" } else { "Scan" },
+        RectF::new(ref_r.x + 20.0, ref_r.y, ref_r.w - 22.0, ref_r.h),
         9.5,
         true,
         0,
-        if state.bt_scanning { ColorRgba::hex_rgb(0x96F4FF, 1.0) } else { white },
+        scan_fg,
     );
 
     if state.bt_scanning || state.bt_busy_addr.is_some() {
@@ -793,7 +835,9 @@ fn draw_bt_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
         8.0,
         ColorRgba::new(1.0, 1.0, 1.0, if state.cp_hovered == Some(4) { 0.18 } else { 0.08 }),
     );
-    p.draw_text_regular("\u{2699} More settings", adv, 10.0, 0, if state.cp_hovered == Some(4) { white } else { muted });
+    let adv_fg = if state.cp_hovered == Some(4) { white } else { muted };
+    p.draw_ios_gear(adv.x + 14.0, adv.y + adv.h * 0.5, 4.6, adv_fg);
+    p.draw_text_regular("More settings", RectF::new(adv.x + 22.0, adv.y, adv.w - 24.0, adv.h), 10.0, -1, adv_fg);
 }
 
 // ---------------------------------------------------------------------------- Audio Output Popover
@@ -1443,6 +1487,169 @@ fn draw_control_panel_popover(p: &WidgetPainter<'_>, state: &DockState, _w: f32,
     }
 }
 
+fn draw_tray_overflow_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
+    let white = ColorRgba::hex_rgb(0xFFFFFF, 0.96);
+    let muted = ColorRgba::hex_rgb(0xCBD5E1, 0.78);
+    let cyan = ColorRgba::hex_rgb(0x38D6FF, 1.0);
+
+    p.draw_text("System Tray", RectF::new(16.0, 12.0, 140.0, 24.0), 15.0, true, -1, white);
+    let ref_r = RectF::new(w - 104.0, 13.0, 60.0, 22.0);
+    p.fill_rounded_rect(ref_r, 11.0, ColorRgba::new(1.0, 1.0, 1.0, 0.12));
+    p.draw_text("Refresh", ref_r, 9.5, true, 0, white);
+
+    if state.tray_apps.is_empty() {
+        p.draw_text_regular(
+            "No background tray apps detected",
+            RectF::new(16.0, 110.0, w - 32.0, 24.0),
+            11.5,
+            0,
+            muted,
+        );
+    } else {
+        let cols = 3usize;
+        let cw = (w - 28.0 - 16.0) / 3.0;
+        let ch = 64.0;
+        for (i, app) in state.tray_apps.iter().take(9).enumerate() {
+            let x = 14.0 + (i % cols) as f32 * (cw + 8.0);
+            let y = 48.0 + (i / cols) as f32 * (ch + 8.0);
+            let r = RectF::new(x, y, cw, ch);
+            p.fill_rounded_rect(r, 12.0, ColorRgba::new(1.0, 1.0, 1.0, 0.08));
+            p.stroke_rounded_rect(r, 12.0, ColorRgba::new(1.0, 1.0, 1.0, 0.14), 0.9);
+            let ic = RectF::new(r.x + (r.w - 26.0) * 0.5, r.y + 9.0, 26.0, 26.0);
+            if let Some(icon) = &app.icon {
+                p.draw_bitmap_rgba(ic, icon, 1.0);
+            } else {
+                p.draw_ios_app_fallback_icon(ic, &app.name, &app.exe_path);
+            }
+            p.draw_text_regular(
+                &app.name,
+                RectF::new(r.x + 4.0, r.y + 40.0, r.w - 8.0, 18.0),
+                9.5,
+                0,
+                white,
+            );
+        }
+    }
+
+    let adv = RectF::new(w - 134.0, h - 32.0, 120.0, 22.0);
+    p.fill_rounded_rect(adv, 8.0, ColorRgba::new(1.0, 1.0, 1.0, 0.08));
+    p.draw_text_regular("\u{2699} Tray settings", adv, 10.0, 0, muted);
+}
+
+fn draw_clipboard_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
+    let white = ColorRgba::hex_rgb(0xFFFFFF, 0.96);
+    let muted = ColorRgba::hex_rgb(0xCBD5E1, 0.78);
+    let cyan = ColorRgba::hex_rgb(0x38D6FF, 1.0);
+    let green = ColorRgba::hex_rgb(0x30D158, 1.0);
+
+    p.draw_ios_clipboard(24.0, 24.0, 14.0, cyan);
+    p.draw_text("Clipboard History", RectF::new(36.0, 12.0, 160.0, 24.0), 14.5, true, -1, white);
+    let clr = RectF::new(w - 114.0, 13.0, 70.0, 22.0);
+    p.fill_rounded_rect(clr, 11.0, ColorRgba::hex_rgb(0xFF453A, 0.24));
+    p.draw_ios_trash(clr.x + 12.0, clr.y + 11.0, 9.5, ColorRgba::hex_rgb(0xFF8A80, 1.0));
+    p.draw_text("Clear", RectF::new(clr.x + 20.0, clr.y, clr.w - 22.0, clr.h), 9.5, true, 0, ColorRgba::hex_rgb(0xFF8A80, 1.0));
+
+    let mut y = 48.0;
+    for (i, entry) in state.clipboard_history.iter().take(7).enumerate() {
+        let row = RectF::new(14.0, y, w - 28.0, 36.0);
+        let copied = state
+            .clipboard_copied_idx
+            .map(|(idx, at)| idx == i && at.elapsed().as_secs_f32() < 1.5)
+            .unwrap_or(false);
+        p.fill_rounded_rect(
+            row,
+            10.0,
+            if copied {
+                green.with_alpha(0.24)
+            } else {
+                ColorRgba::new(1.0, 1.0, 1.0, 0.07)
+            },
+        );
+        p.stroke_rounded_rect(
+            row,
+            10.0,
+            if copied { green.with_alpha(0.6) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.12) },
+            0.9,
+        );
+        let single_line = entry.replace(['\r', '\n'], " ");
+        let preview: String = single_line.chars().take(42).collect();
+        p.draw_text_regular(
+            &preview,
+            RectF::new(row.x + 10.0, row.y, row.w - 72.0, row.h),
+            10.5,
+            -1,
+            white,
+        );
+        let btn = RectF::new(row.right() - 56.0, row.y + 7.0, 48.0, 22.0);
+        p.fill_rounded_rect(
+            btn,
+            7.0,
+            if copied { green.with_alpha(0.85) } else { cyan.with_alpha(0.26) },
+        );
+        p.draw_text(
+            if copied { "Copied" } else { "Copy" },
+            btn,
+            9.2,
+            true,
+            0,
+            white,
+        );
+        y += 40.0;
+    }
+
+    if state.clipboard_history.is_empty() {
+        p.draw_text_regular(
+            "Copy any text or file — saved here automatically (up to 20 items)",
+            RectF::new(20.0, 130.0, w - 40.0, 44.0),
+            11.0,
+            0,
+            muted,
+        );
+    }
+
+    p.draw_text_regular(
+        "Shortcut: Win + Shift + V  ·  Click any row to copy",
+        RectF::new(16.0, h - 26.0, w - 32.0, 18.0),
+        9.5,
+        0,
+        muted,
+    );
+}
+
+fn draw_quick_note_popover(p: &WidgetPainter<'_>, state: &DockState, w: f32, h: f32) {
+    let white = ColorRgba::hex_rgb(0xFFFFFF, 0.96);
+    let muted = ColorRgba::hex_rgb(0xCBD5E1, 0.78);
+    let cyan = ColorRgba::hex_rgb(0x38D6FF, 1.0);
+
+    p.draw_text("Pani Quick Note", RectF::new(16.0, 12.0, 180.0, 24.0), 14.5, true, -1, cyan);
+    let box_r = RectF::new(14.0, 46.0, w - 28.0, 68.0);
+    p.fill_rounded_rect(box_r, 12.0, ColorRgba::new(1.0, 1.0, 1.0, 0.08));
+    p.stroke_rounded_rect(box_r, 12.0, cyan.with_alpha(0.55), 1.1);
+    let display = if state.quick_note_input.is_empty() {
+        "Type a quick sticky note & press Enter…"
+    } else {
+        &state.quick_note_input
+    };
+    p.draw_text_regular(
+        display,
+        RectF::new(box_r.x + 10.0, box_r.y + 8.0, box_r.w - 20.0, box_r.h - 16.0),
+        11.2,
+        -1,
+        if state.quick_note_input.is_empty() { muted } else { white },
+    );
+
+    let save_r = RectF::new(w - 92.0, h - 38.0, 78.0, 26.0);
+    p.fill_rounded_rect(save_r, 10.0, ColorRgba::hex_rgb(0x0A84FF, 0.92));
+    p.draw_text("Save", save_r, 10.5, true, 0, white);
+    p.draw_text_regular(
+        "Saved to Sticky Note widget",
+        RectF::new(16.0, h - 34.0, 180.0, 20.0),
+        9.5,
+        -1,
+        muted,
+    );
+}
+
 // ---------------------------------------------------------------------------- Hit Testing
 
 pub fn popover_hit_test(state: &DockState, kind: &PopoverKind, px: f32, py: f32) -> PopoverHit {
@@ -1516,6 +1723,41 @@ pub fn popover_hit_test(state: &DockState, kind: &PopoverKind, px: f32, py: f32)
                     };
                 }
                 y += 40.0;
+            }
+        }
+        PopoverKind::TrayOverflow => {
+            if RectF::new(w - 104.0, 13.0, 60.0, 22.0).contains(px, py) {
+                return PopoverHit::TrayRefresh;
+            }
+            if RectF::new(w - 134.0, h - 32.0, 120.0, 22.0).contains(px, py) {
+                return PopoverHit::TrayOpenSettings;
+            }
+            let cols = 3usize;
+            let cw = (w - 28.0 - 16.0) / 3.0;
+            let ch = 64.0;
+            for i in 0..state.tray_apps.len().min(9) {
+                let x = 14.0 + (i % cols) as f32 * (cw + 8.0);
+                let y = 48.0 + (i / cols) as f32 * (ch + 8.0);
+                if RectF::new(x, y, cw, ch).contains(px, py) {
+                    return PopoverHit::TrayFocusApp(i);
+                }
+            }
+        }
+        PopoverKind::Clipboard => {
+            if RectF::new(w - 108.0, 13.0, 64.0, 22.0).contains(px, py) {
+                return PopoverHit::ClipboardClearAll;
+            }
+            let mut y = 48.0;
+            for i in 0..state.clipboard_history.len().min(7) {
+                if RectF::new(14.0, y, w - 28.0, 36.0).contains(px, py) {
+                    return PopoverHit::ClipboardCopy(i);
+                }
+                y += 40.0;
+            }
+        }
+        PopoverKind::QuickNote => {
+            if RectF::new(w - 92.0, h - 38.0, 78.0, 26.0).contains(px, py) {
+                return PopoverHit::QuickNoteSave;
             }
         }
         PopoverKind::AudioOutput => {

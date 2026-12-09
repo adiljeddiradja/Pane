@@ -21,16 +21,25 @@ pub struct BackdropCapture {
 }
 
 impl BackdropCapture {
-    pub fn new(device: &ID3D11Device) -> Self {
-        let mut s = Self {
+    /// Creates a lazy backdrop capture handle that allocates ZERO GPU/DWM duplication buffers
+    /// until `capture_if_dirty` is actually invoked (only for backdrop-shader themes).
+    pub fn new(_device: &ID3D11Device) -> Self {
+        Self {
             duplication: None,
             region_tex: None,
             tex_w: 0,
             tex_h: 0,
             has_valid_frame: false,
-        };
-        s.init_duplication(device);
-        s
+        }
+    }
+
+    /// Releases DXGI Desktop Duplication & region texture to free RAM/VRAM when not using Liquid Glass.
+    pub fn release(&mut self) {
+        self.duplication = None;
+        self.region_tex = None;
+        self.tex_w = 0;
+        self.tex_h = 0;
+        self.has_valid_frame = false;
     }
 
     pub fn init_duplication(&mut self, device: &ID3D11Device) {

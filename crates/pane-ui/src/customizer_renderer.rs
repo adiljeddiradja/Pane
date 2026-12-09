@@ -1,6 +1,6 @@
 use pane_core::{
-    ColorRgba, DesktopWidgetKind, DesktopWidgetsConfig, DockSize, DockState, RectF, TaskbarMode,
-    ThemeTokens,
+    ColorRgba, DesktopWidgetKind, DesktopWidgetsConfig, DockSize, DockState, LayoutPreset, RectF,
+    TaskbarMode, ThemeTokens,
 };
 use pane_render::{DCompSurface, GpuDevice, WidgetPainter};
 use pane_widgets::{all_widgets, find_widget_meta};
@@ -103,6 +103,9 @@ pub enum CustomizerHit {
     CyclePetHabitat,
     CyclePetSize,
     TogglePetSleep,
+    ApplyPreset(LayoutPreset),
+    ToggleAdaptiveTint,
+    CycleHydrationInterval,
 }
 
 pub fn render_customizer(
@@ -146,9 +149,10 @@ pub fn render_customizer(
 
         painter.draw_text("Customize Pane", RectF::new(20.0, 14.0, 170.0, 28.0), 17.0, true, -1, white);
 
-        // 2-tab switcher: Dock & Island | Desktop Widgets
-        let tab0 = RectF::new(200.0, 14.0, 132.0, 28.0);
-        let tab1 = RectF::new(340.0, 14.0, 148.0, 28.0);
+        // 3-tab switcher: Dock & Island | Desktop Widgets | Presets
+        let tab0 = RectF::new(186.0, 14.0, 118.0, 28.0);
+        let tab1 = RectF::new(310.0, 14.0, 132.0, 28.0);
+        let tab2 = RectF::new(448.0, 14.0, 92.0, 28.0);
         painter.fill_rounded_rect(
             tab0,
             8.0,
@@ -159,8 +163,14 @@ pub fn render_customizer(
             8.0,
             if active_tab == 1 { tokens.accent_blue } else { ColorRgba::new(1.0, 1.0, 1.0, 0.10) },
         );
-        painter.draw_text("Dock & Island", tab0, 11.5, true, 0, white);
-        painter.draw_text("Desktop Widgets", tab1, 11.5, true, 0, white);
+        painter.fill_rounded_rect(
+            tab2,
+            8.0,
+            if active_tab == 2 { tokens.accent_blue } else { ColorRgba::new(1.0, 1.0, 1.0, 0.10) },
+        );
+        painter.draw_text("Dock & Island", tab0, 11.0, true, 0, white);
+        painter.draw_text("Desktop Widgets", tab1, 11.0, true, 0, white);
+        painter.draw_text("Presets", tab2, 11.0, true, 0, white);
 
         let startup_r = RectF::new(CUSTOMIZER_W - 186.0, 14.0, 134.0, 28.0);
         painter.fill_rounded_rect(
@@ -192,7 +202,169 @@ pub fn render_customizer(
             13.0,
             ColorRgba::new(1.0, 1.0, 1.0, 0.12),
         );
-        painter.draw_text("×", close_r, 15.0, true, 0, white);
+        painter.draw_ios_close(close_r.x + 13.0, close_r.y + 13.0, 4.4, white);
+
+        if active_tab == 2 {
+            // --- ONE-CLICK PRESETS & CHAMELEON GLASS TAB ---
+            painter.draw_text_regular(
+                "One-Click Layout Presets — instantly configure Dock, Dynamic Island, Desktop Widgets & Pani",
+                RectF::new(20.0, 52.0, CUSTOMIZER_W - 40.0, 18.0),
+                11.0,
+                -1,
+                muted,
+            );
+            let cols = 2usize;
+            let cw = 352.0;
+            let ch = 104.0;
+            for (i, preset) in LayoutPreset::ALL.iter().enumerate() {
+                let x = 20.0 + (i % cols) as f32 * (cw + 16.0);
+                let y = 82.0 + (i / cols) as f32 * (ch + 16.0);
+                let r = RectF::new(x, y, cw, ch);
+                let is_active = state.config.active_preset.as_deref() == Some(preset.id());
+                painter.fill_rounded_rect(
+                    r,
+                    14.0,
+                    if is_active {
+                        tokens.accent_blue.with_alpha(0.28)
+                    } else {
+                        ColorRgba::new(1.0, 1.0, 1.0, 0.07)
+                    },
+                );
+                painter.stroke_rounded_rect(
+                    r,
+                    14.0,
+                    if is_active {
+                        tokens.accent_blue
+                    } else {
+                        ColorRgba::new(1.0, 1.0, 1.0, 0.14)
+                    },
+                    1.2,
+                );
+                painter.draw_text(
+                    preset.title(),
+                    RectF::new(r.x + 16.0, r.y + 14.0, r.w - 108.0, 22.0),
+                    14.5,
+                    true,
+                    -1,
+                    white,
+                );
+                painter.draw_text_regular(
+                    preset.subtitle(),
+                    RectF::new(r.x + 16.0, r.y + 42.0, r.w - 32.0, 44.0),
+                    10.8,
+                    -1,
+                    muted,
+                );
+                let badge = RectF::new(r.right() - 82.0, r.y + 14.0, 68.0, 24.0);
+                painter.fill_rounded_rect(
+                    badge,
+                    12.0,
+                    if is_active {
+                        ColorRgba::hex_rgb(0x30D158, 0.90)
+                    } else {
+                        ColorRgba::new(1.0, 1.0, 1.0, 0.14)
+                    },
+                );
+                painter.draw_text(
+                    if is_active { "Active" } else { "Apply" },
+                    badge,
+                    10.2,
+                    true,
+                    0,
+                    white,
+                );
+            }
+
+            let sy = 340.0;
+            let tint_r = RectF::new(20.0, sy, 352.0, 56.0);
+            let tint_on = state.config.adaptive_wallpaper_tint;
+            let accent_preview = state
+                .wallpaper_accent
+                .unwrap_or(ColorRgba::hex_rgb(0x38D6FF, 1.0));
+            painter.fill_rounded_rect(
+                tint_r,
+                12.0,
+                if tint_on {
+                    accent_preview.with_alpha(0.22)
+                } else {
+                    ColorRgba::new(1.0, 1.0, 1.0, 0.06)
+                },
+            );
+            painter.stroke_rounded_rect(
+                tint_r,
+                12.0,
+                if tint_on { accent_preview.with_alpha(0.85) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.12) },
+                1.0,
+            );
+            painter.fill_circle(tint_r.x + 24.0, tint_r.y + 28.0, 10.0, accent_preview);
+            painter.draw_text(
+                "Adaptive Wallpaper Tint",
+                RectF::new(tint_r.x + 44.0, tint_r.y + 10.0, 220.0, 18.0),
+                12.5,
+                true,
+                -1,
+                white,
+            );
+            painter.draw_text_regular(
+                "Chameleon Glass border & Pani aura from wallpaper",
+                RectF::new(tint_r.x + 44.0, tint_r.y + 30.0, 232.0, 16.0),
+                9.8,
+                -1,
+                muted,
+            );
+            let tint_sw = RectF::new(tint_r.right() - 62.0, tint_r.y + 15.0, 48.0, 26.0);
+            painter.fill_rounded_rect(
+                tint_sw,
+                13.0,
+                if tint_on { ColorRgba::hex_rgb(0x30D158, 0.92) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.14) },
+            );
+            painter.draw_text(if tint_on { "ON" } else { "OFF" }, tint_sw, 10.0, true, 0, white);
+
+            let hyd_r = RectF::new(388.0, sy, 352.0, 56.0);
+            let mins = state.config.pet.hydration_interval_mins;
+            painter.fill_rounded_rect(hyd_r, 12.0, ColorRgba::new(1.0, 1.0, 1.0, 0.06));
+            painter.stroke_rounded_rect(hyd_r, 12.0, ColorRgba::new(1.0, 1.0, 1.0, 0.12), 1.0);
+            painter.draw_text(
+                "Pani Hydration Reminder",
+                RectF::new(hyd_r.x + 16.0, hyd_r.y + 10.0, 220.0, 18.0),
+                12.5,
+                true,
+                -1,
+                white,
+            );
+            painter.draw_text_regular(
+                "Click to cycle interval (Off / 45m / 90m / 120m)",
+                RectF::new(hyd_r.x + 16.0, hyd_r.y + 30.0, 236.0, 16.0),
+                9.8,
+                -1,
+                muted,
+            );
+            let hyd_pill = RectF::new(hyd_r.right() - 78.0, hyd_r.y + 15.0, 64.0, 26.0);
+            painter.fill_rounded_rect(
+                hyd_pill,
+                13.0,
+                if mins > 0 { ColorRgba::hex_rgb(0x06B6D4, 0.85) } else { ColorRgba::new(1.0, 1.0, 1.0, 0.14) },
+            );
+            painter.draw_text(
+                &if mins == 0 { "OFF".to_string() } else { format!("{mins} min") },
+                hyd_pill,
+                10.0,
+                true,
+                0,
+                white,
+            );
+
+            painter.draw_text_regular(
+                "Shortcuts: Win+Shift+V (Clipboard History)  ·  Alt+Space (Toggle Dock)  ·  Double-click Pani (Quick Note)",
+                RectF::new(20.0, CUSTOMIZER_H - 32.0, CUSTOMIZER_W - 40.0, 20.0),
+                10.0,
+                0,
+                muted,
+            );
+            let _ = surface.d2d_ctx.EndDraw(None, None);
+            surface.present(gpu);
+            return;
+        }
 
         if active_tab == 1 {
             // --- DESKTOP WIDGETS GALLERY TAB ---
@@ -552,11 +724,33 @@ pub fn customizer_hit_test(
     if RectF::new(CUSTOMIZER_W - 186.0, 14.0, 134.0, 28.0).contains(px, py) {
         return CustomizerHit::ToggleStartup;
     }
-    if RectF::new(200.0, 14.0, 132.0, 28.0).contains(px, py) {
+    if RectF::new(186.0, 14.0, 118.0, 28.0).contains(px, py) {
         return CustomizerHit::SelectTab(0);
     }
-    if RectF::new(340.0, 14.0, 148.0, 28.0).contains(px, py) {
+    if RectF::new(310.0, 14.0, 132.0, 28.0).contains(px, py) {
         return CustomizerHit::SelectTab(1);
+    }
+    if RectF::new(448.0, 14.0, 92.0, 28.0).contains(px, py) {
+        return CustomizerHit::SelectTab(2);
+    }
+    if active_tab == 2 {
+        let cols = 2usize;
+        let cw = 352.0;
+        let ch = 104.0;
+        for (i, preset) in LayoutPreset::ALL.iter().enumerate() {
+            let x = 20.0 + (i % cols) as f32 * (cw + 16.0);
+            let y = 82.0 + (i / cols) as f32 * (ch + 16.0);
+            if RectF::new(x, y, cw, ch).contains(px, py) {
+                return CustomizerHit::ApplyPreset(*preset);
+            }
+        }
+        if RectF::new(20.0, 340.0, 352.0, 56.0).contains(px, py) {
+            return CustomizerHit::ToggleAdaptiveTint;
+        }
+        if RectF::new(388.0, 340.0, 352.0, 56.0).contains(px, py) {
+            return CustomizerHit::CycleHydrationInterval;
+        }
+        return CustomizerHit::None;
     }
     if active_tab == 1 {
         let cols = 2usize;

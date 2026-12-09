@@ -3,6 +3,7 @@ pub mod config;
 pub mod desktop_widgets;
 pub mod layout;
 pub mod pet;
+pub mod presets;
 pub mod state;
 pub mod theme;
 pub mod widget_trait;
@@ -24,10 +25,11 @@ pub use pet::{
     CatBehavior, Particle, ParticleKind, PetAnim, PetConfig, PetHabitat, PetPose, PetSize,
     PetSoundTrigger, PetSprite, PetStepInput,
 };
+pub use presets::LayoutPreset;
 pub use state::{
     AppEntry, AudioDevice, BtDevice, DailyWeather, DirtyFlags, DockState, DragPayload, DragState,
     FlyoutKind, HourlyWeather, IconRgba, MediaSnapshot, PopoverKind, ScreenTimeAppStat,
-    ScreenTimeSnapshot, StartEntry, SystemSnapshot, WeatherForecast, WifiNetwork,
+    ScreenTimeSnapshot, StartEntry, SystemSnapshot, TrayAppEntry, WeatherForecast, WifiNetwork,
 };
 pub use theme::{ColorRgba, DockTheme, ThemeTokens};
 pub use widget_trait::{

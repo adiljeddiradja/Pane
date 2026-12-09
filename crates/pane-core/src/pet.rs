@@ -61,6 +61,10 @@ fn default_free_x() -> f32 {
     -1.0
 }
 
+fn default_hydration_mins() -> u32 {
+    90
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PetConfig {
     #[serde(default = "default_true")]
@@ -85,6 +89,9 @@ pub struct PetConfig {
     /// Mute synthesized Meow / Purr audio feedback.
     #[serde(default)]
     pub mute_sound: bool,
+    /// Hydration / break reminder interval in minutes (0 = disabled, default 90).
+    #[serde(default = "default_hydration_mins")]
+    pub hydration_interval_mins: u32,
 }
 
 fn default_habitat() -> PetHabitat {
@@ -107,6 +114,7 @@ impl Default for PetConfig {
             anchor_active_window: false,
             auto_walk: true,
             mute_sound: false,
+            hydration_interval_mins: 90,
         }
     }
 }
@@ -177,6 +185,12 @@ pub struct PetStepInput {
     pub win_dip: f32,
     /// Horizontal drag velocity (screen px / s) for pendulum swing.
     pub drag_vx: f32,
+    /// True when laptop battery < 20% and unplugged.
+    pub battery_low: bool,
+    /// True when laptop is actively charging.
+    pub battery_charging: bool,
+    /// True when the 90-min hydration/break reminder bubble is active.
+    pub hydration_active: bool,
 }
 
 /// Procedural spring, cat-AI & skeletal-lite pet animation state (zero sprite sheets).
@@ -218,6 +232,8 @@ pub struct PetAnim {
     pub headpat_joy: f32,
     // Music vibe smooth blend (0..1)
     pub music_vibe: f32,
+    pub low_battery: f32,
+    pub charging_energy: f32,
     spawn_timer: f32,
     pub particles: Vec<Particle>,
     rng: u32,
@@ -241,6 +257,9 @@ pub struct PetPose {
     pub headpat_joy: f32,
     pub music_vibe: f32,
     pub beat_pulse: f32,
+    pub low_battery: f32,
+    pub charging_energy: f32,
+    pub hydration_bubble: bool,
     pub sound: PetSoundTrigger,
 }
 
@@ -296,6 +315,8 @@ impl PetAnim {
             purr_cooldown: 0.0,
             headpat_joy: 0.0,
             music_vibe: 0.0,
+            low_battery: 0.0,
+            charging_energy: 0.0,
             spawn_timer: 0.0,
             particles: Vec::with_capacity(18),
             rng: 0x9E37_79B9,
@@ -425,9 +446,21 @@ impl PetAnim {
         };
         self.headpat_joy = lerp_exp(self.headpat_joy, joy_target, 8.5, dt);
 
-        // ---- 2. Music Vibe smooth transition ----
+        // ---- 2. Music Vibe & Battery Reactions smooth transitions ----
         let music_active = input.music && !input.sleep && !input.dragging;
         self.music_vibe = lerp_exp(self.music_vibe, if music_active { 1.0 } else { 0.0 }, 5.5, dt);
+        self.low_battery = lerp_exp(
+            self.low_battery,
+            if input.battery_low && !input.sleep { 1.0 } else { 0.0 },
+            4.0,
+            dt,
+        );
+        self.charging_energy = lerp_exp(
+            self.charging_energy,
+            if input.battery_charging && !input.sleep { 1.0 } else { 0.0 },
+            4.5,
+            dt,
+        );
 
         // ---- 3. Autonomous Cat State Machine (IdleSit -> Stretching -> Walking -> LookingAround) ----
         let can_roam = !input.sleep
@@ -693,29 +726,34 @@ impl PetAnim {
         let eye_glow = if input.sleep {
             0.0
         } else {
-            0.55 + 0.45 * eye_pulse + self.glow * 0.4
+            (0.55 + 0.45 * eye_pulse + self.glow * 0.4 + self.charging_energy * 0.35)
+                * (1.0 - 0.55 * self.low_battery)
         };
         let body_glow = (0.28 + 0.22 * (0.5 + 0.5 * (t * 1.9).sin()))
-            * if input.sleep { 0.4 } else { 1.0 }
-            + self.glow * 0.9;
+            * if input.sleep { 0.4 } else { 1.0 - 0.45 * self.low_battery }
+            + self.glow * 0.9
+            + self.charging_energy * 0.42;
 
         PetPose {
-            bob_y: bob,
+            bob_y: bob + self.low_battery * 2.5,
             scale_x: sx,
-            scale_y: sy,
-            tilt_deg: self.tilt + self.swing,
-            glow: body_glow.min(1.45),
+            scale_y: sy * (1.0 - 0.04 * self.low_battery),
+            tilt_deg: self.tilt + self.swing + self.low_battery * (t * 1.1).sin() * 3.5,
+            glow: body_glow.min(1.55),
             eye_glow,
-            opacity: if input.sleep { 0.72 } else { 1.0 },
+            opacity: if input.sleep { 0.72 } else { 1.0 - 0.10 * self.low_battery },
             facing_smooth: self.facing_smooth,
             gait_phase: self.gait_phase,
             gait_blend: self.gait_blend,
-            tail_angle,
+            tail_angle: tail_angle * (1.0 - 0.55 * self.low_battery),
             blink,
             stretch: self.stretch_blend,
             headpat_joy: self.headpat_joy,
             music_vibe: self.music_vibe,
             beat_pulse,
+            low_battery: self.low_battery,
+            charging_energy: self.charging_energy,
+            hydration_bubble: input.hydration_active,
             sound,
         }
     }

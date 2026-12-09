@@ -1189,13 +1189,8 @@ impl<'a> WidgetPainter<'a> {
                             1.0,
                         );
                     } else {
-                        self.fill_rounded_rect(
-                            RectF::new(mr.x + 2.0, mr.y + 2.0, mr.w - 4.0, mr.h - 4.0),
-                            (rad - 1.5).max(4.0),
-                            ColorRgba::hex_rgb(0x0A84FF, 0.45),
-                        );
-                        let ch = app.name.chars().next().unwrap_or('A').to_uppercase().to_string();
-                        self.draw_text(&ch, mr, (14.0 * sc).min(20.0), true, 0, white);
+                        let inner = RectF::new(mr.x + 2.0, mr.y + 2.0, mr.w - 4.0, mr.h - 4.0);
+                        self.draw_ios_app_fallback_icon(inner, &app.name, &app.exe_path);
                     }
 
                     if app.badge > 0 {
@@ -1228,6 +1223,269 @@ impl<'a> WidgetPainter<'a> {
                         self.fill_circle(mr.x + mr.w * 0.5, mr.bottom() + 3.5, if app.is_active { 2.3 } else { 1.8 }, col);
                     }
                 }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ iOS SF-Symbol & Squircle Icons
+
+    /// Crisp geometric iOS `×` close mark (anti-aliased strokes, never blurry font glyph).
+    pub fn draw_ios_close(&self, cx: f32, cy: f32, r: f32, color: ColorRgba) {
+        let w = (r * 0.36).clamp(1.3, 2.0);
+        self.draw_line(cx - r, cy - r, cx + r, cy + r, color, w);
+        self.draw_line(cx + r, cy - r, cx - r, cy + r, color, w);
+    }
+
+    /// Crisp 8-tooth iOS Settings gear vector icon.
+    pub fn draw_ios_gear(&self, cx: f32, cy: f32, r: f32, color: ColorRgba) {
+        let sw = (r * 0.24).clamp(1.2, 2.0);
+        for i in 0..8 {
+            let a = (i as f32) * std::f32::consts::FRAC_PI_4;
+            let (sn, cs) = a.sin_cos();
+            self.draw_line(
+                cx + cs * r * 0.56,
+                cy + sn * r * 0.56,
+                cx + cs * r,
+                cy + sn * r,
+                color,
+                sw * 1.15,
+            );
+        }
+        self.stroke_circle(cx, cy, r * 0.58, color, sw);
+        self.stroke_circle(cx, cy, r * 0.26, color, sw * 0.85);
+    }
+
+    /// Crisp iOS Clipboard SF-Symbol vector icon.
+    pub fn draw_ios_clipboard(&self, cx: f32, cy: f32, size: f32, color: ColorRgba) {
+        let w = size * 0.72;
+        let h = size * 0.86;
+        let x = cx - w * 0.5;
+        let y = cy - h * 0.44;
+        self.stroke_rounded_rect(RectF::new(x, y, w, h), size * 0.16, color, 1.35);
+        // Top clip handle
+        let cw = w * 0.46;
+        let ch = h * 0.20;
+        self.fill_rounded_rect(RectF::new(cx - cw * 0.5, y - ch * 0.45, cw, ch), ch * 0.45, color);
+        // Inner text lines
+        self.draw_line(x + w * 0.22, y + h * 0.44, x + w * 0.78, y + h * 0.44, color.with_alpha(0.85), 1.1);
+        self.draw_line(x + w * 0.22, y + h * 0.68, x + w * 0.64, y + h * 0.68, color.with_alpha(0.85), 1.1);
+    }
+
+    /// Crisp iOS Trash can SF-Symbol vector icon.
+    pub fn draw_ios_trash(&self, cx: f32, cy: f32, size: f32, color: ColorRgba) {
+        let w = size * 0.64;
+        let h = size * 0.70;
+        let top_y = cy - h * 0.35;
+        // Lid bar + handle
+        self.draw_line(cx - w * 0.62, top_y, cx + w * 0.62, top_y, color, 1.35);
+        self.stroke_rounded_rect(
+            RectF::new(cx - w * 0.24, top_y - size * 0.16, w * 0.48, size * 0.16),
+            1.5,
+            color,
+            1.15,
+        );
+        // Can body
+        self.stroke_rounded_rect(RectF::new(cx - w * 0.46, top_y + 1.5, w * 0.92, h * 0.82), 2.2, color, 1.25);
+        // Vertical grooves
+        self.draw_line(cx - w * 0.16, top_y + h * 0.24, cx - w * 0.16, top_y + h * 0.68, color.with_alpha(0.8), 1.0);
+        self.draw_line(cx + w * 0.16, top_y + h * 0.24, cx + w * 0.16, top_y + h * 0.68, color.with_alpha(0.8), 1.0);
+    }
+
+    /// Crisp iOS circular Refresh/Scan arrow (pass `angle` for smooth spinning while scanning).
+    pub fn draw_ios_refresh(&self, cx: f32, cy: f32, r: f32, color: ColorRgba, angle: f32) {
+        let segs = 10;
+        let start = angle;
+        let span = std::f32::consts::TAU * 0.72;
+        for i in 0..segs {
+            let a0 = start + (i as f32 / segs as f32) * span;
+            let a1 = start + ((i + 1) as f32 / segs as f32) * span;
+            self.draw_line(
+                cx + a0.cos() * r,
+                cy + a0.sin() * r,
+                cx + a1.cos() * r,
+                cy + a1.sin() * r,
+                color,
+                1.45,
+            );
+        }
+        // Arrowhead at end of arc
+        let end = start + span;
+        let ex = cx + end.cos() * r;
+        let ey = cy + end.sin() * r;
+        let tx = -end.sin();
+        let ty = end.cos();
+        let nx = end.cos();
+        let ny = end.sin();
+        let ah = r * 0.48;
+        self.draw_line(ex, ey, ex - tx * ah - nx * ah * 0.45, ey - ty * ah - ny * ah * 0.45, color, 1.4);
+        self.draw_line(ex, ey, ex - tx * ah * 0.55 + nx * ah * 0.75, ey - ty * ah * 0.55 + ny * ah * 0.75, color, 1.4);
+    }
+
+    /// Crisp iOS Power icons: 0 = Sleep (moon), 1 = Restart (refresh arrow), 2 = Shutdown (power).
+    pub fn draw_ios_power(&self, cx: f32, cy: f32, r: f32, kind: u8, color: ColorRgba) {
+        match kind {
+            0 => {
+                // Crescent moon
+                self.stroke_circle(cx, cy, r * 0.85, color, 1.4);
+                self.fill_circle(cx + r * 0.36, cy - r * 0.25, r * 0.65, ColorRgba::new(0.09, 0.11, 0.15, 0.95));
+            }
+            1 => {
+                self.draw_ios_refresh(cx, cy, r * 0.82, color, -0.5);
+            }
+            _ => {
+                // Standard iOS power symbol (broken ring + top vertical stem)
+                let segs = 10;
+                let start = -std::f32::consts::FRAC_PI_2 + 0.55;
+                let span = std::f32::consts::TAU - 1.10;
+                for i in 0..segs {
+                    let a0 = start + (i as f32 / segs as f32) * span;
+                    let a1 = start + ((i + 1) as f32 / segs as f32) * span;
+                    self.draw_line(
+                        cx + a0.cos() * r * 0.82,
+                        cy + a0.sin() * r * 0.82,
+                        cx + a1.cos() * r * 0.82,
+                        cy + a1.sin() * r * 0.82,
+                        color,
+                        1.45,
+                    );
+                }
+                self.draw_line(cx, cy - r * 1.0, cx, cy - r * 0.15, color, 1.55);
+            }
+        }
+    }
+
+    /// Crisp iOS-style Squircle App Icon with vertical gloss gradient & vector SF-Symbol glyph
+    /// for any application that does not have an extracted native `.ico`/bitmap.
+    pub fn draw_ios_app_fallback_icon(&self, r: RectF, name: &str, exe_path: &str) {
+        let low = format!("{} {}", name.to_lowercase(), exe_path.to_lowercase());
+        let rad = (r.w * 0.26).clamp(5.0, 14.0);
+        let cx = r.x + r.w * 0.5;
+        let cy = r.y + r.h * 0.5;
+        let white = ColorRgba::hex_rgb(0xFFFFFF, 0.97);
+
+        let (top_c, bot_c, kind) = if low.contains("setting") || low.contains("control") {
+            (ColorRgba::hex_rgb(0xA6B0BD, 1.0), ColorRgba::hex_rgb(0x636C78, 1.0), "gear")
+        } else if low.contains("explorer") || low.contains("folder") || low.contains("file") {
+            (ColorRgba::hex_rgb(0x5AC8FA, 1.0), ColorRgba::hex_rgb(0x007AFF, 1.0), "folder")
+        } else if low.contains("terminal") || low.contains("cmd") || low.contains("powershell") || low.contains("wt.exe") {
+            (ColorRgba::hex_rgb(0x2C313C, 1.0), ColorRgba::hex_rgb(0x11141B, 1.0), "term")
+        } else if low.contains("notepad") || low.contains("note") || low.contains("sticky") {
+            (ColorRgba::hex_rgb(0xFFCC00, 1.0), ColorRgba::hex_rgb(0xFF9500, 1.0), "note")
+        } else if low.contains("calc") {
+            (ColorRgba::hex_rgb(0x3A3A3C, 1.0), ColorRgba::hex_rgb(0x1C1C1E, 1.0), "calc")
+        } else if low.contains("paint") || low.contains("photo") || low.contains("snip") || low.contains("screenclip") {
+            (ColorRgba::hex_rgb(0xFF6B8B, 1.0), ColorRgba::hex_rgb(0xAF52DE, 1.0), "camera")
+        } else if low.contains("taskmgr") || low.contains("task manager") || low.contains("monitor") {
+            (ColorRgba::hex_rgb(0x34C759, 1.0), ColorRgba::hex_rgb(0x168A42, 1.0), "pulse")
+        } else if low.contains("music") || low.contains("spotify") || low.contains("media") {
+            (ColorRgba::hex_rgb(0xFF375F, 1.0), ColorRgba::hex_rgb(0xD70040, 1.0), "music")
+        } else if low.contains("mail") || low.contains("outlook") {
+            (ColorRgba::hex_rgb(0x45B6FF, 1.0), ColorRgba::hex_rgb(0x0066E5, 1.0), "mail")
+        } else if low.contains("calendar") {
+            (ColorRgba::hex_rgb(0xFF453A, 1.0), ColorRgba::hex_rgb(0xC91D18, 1.0), "cal")
+        } else if low.contains("chrome") || low.contains("edge") || low.contains("brave") || low.contains("firefox") || low.contains("browser") {
+            (ColorRgba::hex_rgb(0x32ADE6, 1.0), ColorRgba::hex_rgb(0x0A58CA, 1.0), "globe")
+        } else {
+            // Deterministic Apple iOS vibrant palette per app name
+            let palette: [(u32, u32); 6] = [
+                (0x5AC8FA, 0x0A84FF), // iOS Blue
+                (0x30D158, 0x169847), // iOS Green
+                (0xBF5AF2, 0x7A2CE0), // iOS Purple
+                (0xFF9F0A, 0xE66400), // iOS Orange
+                (0xFF375F, 0xC9184A), // iOS Pink-Red
+                (0x64D2FF, 0x0088CC), // iOS Cyan
+            ];
+            let h = name.bytes().fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+            let (c1, c2) = palette[h % palette.len()];
+            (ColorRgba::hex_rgb(c1, 1.0), ColorRgba::hex_rgb(c2, 1.0), "mono")
+        };
+
+        // iOS Squircle body + subtle top specular glass sheen + crisp border
+        self.fill_rounded_rect_vgrad(r, rad, top_c, bot_c);
+        self.fill_rounded_rect_vgrad(
+            RectF::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h * 0.45),
+            (rad - 1.0).max(3.0),
+            ColorRgba::new(1.0, 1.0, 1.0, 0.28),
+            ColorRgba::new(1.0, 1.0, 1.0, 0.0),
+        );
+        self.stroke_rounded_rect(inset(r), rad, ColorRgba::new(1.0, 1.0, 1.0, 0.22), 0.75);
+
+        match kind {
+            "gear" => self.draw_ios_gear(cx, cy, r.w * 0.30, white),
+            "folder" => {
+                let fw = r.w * 0.56;
+                let fh = r.h * 0.40;
+                self.fill_rounded_rect(RectF::new(cx - fw * 0.5, cy - fh * 0.55, fw * 0.42, fh * 0.35), 2.0, white);
+                self.fill_rounded_rect(RectF::new(cx - fw * 0.5, cy - fh * 0.35, fw, fh * 0.85), 3.0, white);
+            }
+            "term" => {
+                let s = r.w * 0.16;
+                self.draw_line(cx - s * 1.4, cy - s * 0.8, cx - s * 0.3, cy, ColorRgba::hex_rgb(0x30D158, 1.0), 1.8);
+                self.draw_line(cx - s * 1.4, cy + s * 0.8, cx - s * 0.3, cy, ColorRgba::hex_rgb(0x30D158, 1.0), 1.8);
+                self.draw_line(cx + s * 0.2, cy + s * 0.7, cx + s * 1.4, cy + s * 0.7, white, 1.8);
+            }
+            "note" => {
+                let nw = r.w * 0.52;
+                let nh = r.h * 0.58;
+                self.fill_rounded_rect(RectF::new(cx - nw * 0.5, cy - nh * 0.5, nw, nh), 3.0, white);
+                self.draw_line(cx - nw * 0.30, cy - nh * 0.10, cx + nw * 0.30, cy - nh * 0.10, ColorRgba::hex_rgb(0xFF9500, 0.85), 1.2);
+                self.draw_line(cx - nw * 0.30, cy + nh * 0.16, cx + nw * 0.20, cy + nh * 0.16, ColorRgba::hex_rgb(0xFF9500, 0.85), 1.2);
+            }
+            "calc" => {
+                let bw = r.w * 0.48;
+                let bh = r.h * 0.56;
+                self.fill_rounded_rect(RectF::new(cx - bw * 0.5, cy - bh * 0.5, bw, bh * 0.28), 2.0, ColorRgba::hex_rgb(0x8E8E93, 0.85));
+                let dot_r = (r.w * 0.065).max(1.5);
+                for gy in 0..2 {
+                    for gx in 0..3 {
+                        let col = if gx == 2 { ColorRgba::hex_rgb(0xFF9F0A, 1.0) } else { white };
+                        self.fill_circle(
+                            cx - bw * 0.32 + gx as f32 * bw * 0.32,
+                            cy + bh * 0.04 + gy as f32 * bh * 0.28,
+                            dot_r,
+                            col,
+                        );
+                    }
+                }
+            }
+            "camera" => {
+                let cw = r.w * 0.54;
+                let ch = r.h * 0.38;
+                self.stroke_rounded_rect(RectF::new(cx - cw * 0.5, cy - ch * 0.45, cw, ch), 3.0, white, 1.5);
+                self.stroke_circle(cx, cy + ch * 0.05, r.w * 0.12, white, 1.4);
+            }
+            "pulse" => {
+                let s = r.w * 0.28;
+                self.draw_line(cx - s, cy, cx - s * 0.45, cy, white, 1.6);
+                self.draw_line(cx - s * 0.45, cy, cx - s * 0.15, cy - s * 0.75, white, 1.6);
+                self.draw_line(cx - s * 0.15, cy - s * 0.75, cx + s * 0.20, cy + s * 0.65, white, 1.6);
+                self.draw_line(cx + s * 0.20, cy + s * 0.65, cx + s * 0.50, cy, white, 1.6);
+                self.draw_line(cx + s * 0.50, cy, cx + s, cy, white, 1.6);
+            }
+            "music" => {
+                self.draw_text("\u{266B}", r, (r.w * 0.48).clamp(11.0, 20.0), true, 0, white);
+            }
+            "mail" => {
+                let mw = r.w * 0.56;
+                let mh = r.h * 0.38;
+                self.stroke_rounded_rect(RectF::new(cx - mw * 0.5, cy - mh * 0.5, mw, mh), 2.5, white, 1.4);
+                self.draw_line(cx - mw * 0.46, cy - mh * 0.42, cx, cy + mh * 0.08, white, 1.3);
+                self.draw_line(cx + mw * 0.46, cy - mh * 0.42, cx, cy + mh * 0.08, white, 1.3);
+            }
+            "cal" => {
+                let cw = r.w * 0.52;
+                let ch = r.h * 0.50;
+                self.fill_rounded_rect(RectF::new(cx - cw * 0.5, cy - ch * 0.25, cw, ch * 0.75), 2.5, white);
+                self.draw_text("12", RectF::new(cx - cw * 0.5, cy - ch * 0.22, cw, ch * 0.72), (r.w * 0.28).clamp(8.5, 13.0), true, 0, ColorRgba::hex_rgb(0x1C1C1E, 0.95));
+            }
+            "globe" => {
+                self.stroke_circle(cx, cy, r.w * 0.28, white, 1.45);
+                self.draw_line(cx - r.w * 0.27, cy, cx + r.w * 0.27, cy, white, 1.15);
+                self.draw_line(cx, cy - r.w * 0.27, cx, cy + r.w * 0.27, white, 1.15);
+            }
+            _ => {
+                let ch = name.chars().next().unwrap_or('A').to_uppercase().to_string();
+                self.draw_text(&ch, r, (r.w * 0.46).clamp(11.0, 20.0), true, 0, white);
             }
         }
     }

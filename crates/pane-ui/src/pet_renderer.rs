@@ -14,10 +14,25 @@ pub fn pet_window_dip(sprite_dip: f32) -> f32 {
     (sprite_dip * 2.1).round()
 }
 
+/// Window size `(width, height)` in DIP: widens gently when the hydration speech bubble is shown.
+pub fn pet_window_size(sprite_dip: f32, has_bubble: bool) -> (f32, f32) {
+    let base = pet_window_dip(sprite_dip);
+    if has_bubble {
+        (base.max(264.0), base + 44.0)
+    } else {
+        (base, base)
+    }
+}
+
 /// Sprite rect inside the pet window (feet rest 7 DIP above the bottom edge so walking paws have room).
+pub fn pet_sprite_rect_in(win_w: f32, win_h: f32, sprite_dip: f32) -> RectF {
+    RectF::new((win_w - sprite_dip) * 0.5, win_h - 7.0 - sprite_dip, sprite_dip, sprite_dip)
+}
+
+/// Sprite rect inside the square pet window.
 pub fn pet_sprite_rect(sprite_dip: f32) -> RectF {
     let win = pet_window_dip(sprite_dip);
-    RectF::new((win - sprite_dip) * 0.5, win - 7.0 - sprite_dip, sprite_dip, sprite_dip)
+    pet_sprite_rect_in(win, win, sprite_dip)
 }
 
 unsafe fn stroke_quad_bezier(
@@ -149,9 +164,14 @@ pub fn render_pet(
     particles: &[Particle],
 ) {
     let tokens = ThemeTokens::resolve(state.config.theme, state.config.size);
-    let win = pet_window_dip(sprite_dip);
-    let rect = pet_sprite_rect(sprite_dip);
-    let cyan = ColorRgba::hex_rgb(0x38D6FF, 1.0);
+    let (win_w, win_h) = pet_window_size(sprite_dip, pose.hydration_bubble);
+    let rect = pet_sprite_rect_in(win_w, win_h, sprite_dip);
+    let base_cyan = if state.config.adaptive_wallpaper_tint {
+        state.wallpaper_accent.unwrap_or(ColorRgba::hex_rgb(0x38D6FF, 1.0))
+    } else {
+        ColorRgba::hex_rgb(0x38D6FF, 1.0)
+    };
+    let cyan = base_cyan;
     let magenta = ColorRgba::hex_rgb(0xFF4FD8, 1.0);
     let blush_pink = ColorRgba::hex_rgb(0xFF7EB6, 1.0);
 
@@ -178,8 +198,8 @@ pub fn render_pet(
         };
 
         // Pivot = feet centre. Build scale · rotate · translate (row-vector convention).
-        let px = win * 0.5;
-        let py = win - 7.0;
+        let px = win_w * 0.5;
+        let py = win_h - 7.0;
         let th = pose.tilt_deg.to_radians();
         let (sn, cs) = th.sin_cos();
         let sxf = pose.scale_x * flip_x;
@@ -213,6 +233,17 @@ pub fn render_pet(
             p.fill_circle(cx, cy, sprite_dip * k, glow_col.with_alpha(a));
         }
 
+        // 1b. Charging cyan energy aura ring when laptop is plugged in.
+        if pose.charging_energy > 0.15 {
+            let ea = pose.charging_energy * (0.28 + 0.18 * pose.beat_pulse) * pose.opacity;
+            p.stroke_circle(
+                cx,
+                cy,
+                sprite_dip * (0.50 + 0.04 * pose.beat_pulse),
+                ColorRgba::hex_rgb(0x38F2FF, ea),
+                1.6,
+            );
+        }
         // 2. Animated Curved Glass Tail (behind sprite body).
         {
             let tail_base = (rect.x + rect.w * 0.20, rect.y + rect.h * 0.78);
@@ -303,14 +334,15 @@ pub fn render_pet(
             }
         }
 
-        // Natural idle blink
-        if pose.blink > 0.05 && pose.headpat_joy < 0.25 && pose.music_vibe < 0.25 {
-            let a = pose.blink * pose.opacity;
+        // Natural idle blink or low-battery sleepy droopy eyelids (< 20% unplugged)
+        let droopy = pose.low_battery * 0.72;
+        if (pose.blink > 0.05 || droopy > 0.12) && pose.headpat_joy < 0.25 && pose.music_vibe < 0.25 {
+            let a = pose.blink.max(droopy) * pose.opacity;
             for (ex, ey) in [eye_l, eye_r] {
                 fill_ellipse(
                     ctx,
                     ex,
-                    ey,
+                    ey - eye_w * 0.15 * droopy,
                     eye_w * 0.95,
                     eye_w * 0.85 * a,
                     ColorRgba::new(0.05, 0.11, 0.18, 0.88 * a),
@@ -536,8 +568,36 @@ pub fn render_pet(
             }
         }
 
-        // 8. Particles live in window space (no sprite transform).
+        // 8. Particles & Hydration Speech Bubble live in window space (no sprite transform).
         ctx.SetTransform(&Matrix3x2::identity());
+        if pose.hydration_bubble {
+            let bw = (win_w - 12.0).min(252.0);
+            let bh = 38.0;
+            let bx = (win_w - bw) * 0.5;
+            let by = 6.0;
+            let br = RectF::new(bx, by, bw, bh);
+            p.fill_rounded_rect(
+                br,
+                14.0,
+                ColorRgba::new(11.0 / 255.0, 16.0 / 255.0, 26.0 / 255.0, 0.92),
+            );
+            p.stroke_rounded_rect(br, 14.0, cyan.with_alpha(0.75), 1.2);
+            p.draw_text(
+                "Waktunya minum air & istirahat sejenak",
+                RectF::new(bx + 8.0, by + 3.0, bw - 16.0, 18.0),
+                10.0,
+                true,
+                0,
+                ColorRgba::hex_rgb(0xE8FAFF, 0.98),
+            );
+            p.draw_text_regular(
+                "Klik Pani untuk menutup",
+                RectF::new(bx + 8.0, by + 20.0, bw - 16.0, 14.0),
+                8.8,
+                0,
+                cyan.with_alpha(0.85),
+            );
+        }
         for pt in particles {
             let life_t = (pt.life / pt.max_life).clamp(0.0, 1.0);
             let fade = (life_t * 2.2).min(1.0);

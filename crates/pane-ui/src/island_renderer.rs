@@ -21,7 +21,9 @@ pub enum IslandHit {
     MediaPrev,
     MediaPlayPause,
     MediaNext,
+    OpenClipboard,
     ShelfFile(usize),
+    TrashShelf,
     ClearShelf,
 }
 
@@ -62,12 +64,19 @@ pub fn render_island(
             tokens: &tokens,
         };
 
-        // Pitch-black sleek pill blending with the top bezel + subtle 1px glass border
+        let border_col = if state.config.adaptive_wallpaper_tint {
+            state
+                .wallpaper_accent
+                .map(|c| c.with_alpha(0.45))
+                .unwrap_or(ColorRgba::new(1.0, 1.0, 1.0, 0.14))
+        } else {
+            ColorRgba::new(1.0, 1.0, 1.0, 0.14)
+        };
         p.fill_rounded_rect(cap, radius, ColorRgba::new(0.03, 0.035, 0.045, 0.94));
         p.stroke_rounded_rect(
             RectF::new(cap.x + 0.5, cap.y + 0.5, cap.w - 1.0, cap.h - 1.0),
             radius,
-            ColorRgba::new(1.0, 1.0, 1.0, 0.14),
+            border_col,
             1.0,
         );
 
@@ -258,18 +267,25 @@ pub fn render_island(
                 sx = pr.right() + 8.0;
             }
 
+            // Clipboard History quick pill with crisp iOS Clipboard icon
+            let clip_r = RectF::new(sx, strip_y + 2.0, 50.0, 24.0);
+            p.fill_rounded_rect(clip_r, 12.0, ColorRgba::new(1.0, 1.0, 1.0, 0.10 * alpha));
+            p.draw_ios_clipboard(clip_r.x + 12.0, clip_r.y + 12.0, 11.0, ColorRgba::hex_rgb(0x88E5FF, alpha));
+            p.draw_text("Clip", RectF::new(clip_r.x + 19.0, clip_r.y, 28.0, clip_r.h), 9.5, true, -1, ColorRgba::hex_rgb(0x88E5FF, alpha));
+            sx = clip_r.right() + 6.0;
+
             // Quick File Shelf (drag-and-drop files onto the Island!)
             let shelf_w = (cap.right() - 14.0) - sx;
             if state.file_shelf.is_empty() {
                 let sr = RectF::new(sx, strip_y + 2.0, shelf_w, 24.0);
                 p.fill_rounded_rect(sr, 12.0, ColorRgba::new(1.0, 1.0, 1.0, 0.06 * alpha));
-                p.draw_text_regular("Drop files here (Quick Shelf)", sr, 10.0, 0, m_a);
+                p.draw_text_regular("Drop files here (Shelf)", sr, 9.8, 0, m_a);
             } else {
-                let count = state.file_shelf.len().min(3);
-                let item_w = ((shelf_w - 28.0) / count as f32).max(48.0);
+                let count = state.file_shelf.len().min(2);
+                let item_w = ((shelf_w - 50.0) / count as f32).max(46.0);
                 for (i, path) in state.file_shelf.iter().take(count).enumerate() {
                     let fr = RectF::new(sx + i as f32 * (item_w + 4.0), strip_y + 2.0, item_w, 24.0);
-                    p.fill_rounded_rect(fr, 10.0, ColorRgba::hex_rgb(0x0A84FF, 0.26 * alpha));
+                    p.fill_rounded_rect(fr, 10.0, ColorRgba::hex_rgb(0x0A84FF, 0.28 * alpha));
                     let name = Path::new(path)
                         .file_name()
                         .and_then(|s| s.to_str())
@@ -283,9 +299,13 @@ pub fn render_island(
                         w_a,
                     );
                 }
+                let trash = RectF::new(cap.right() - 60.0, strip_y + 2.0, 22.0, 24.0);
+                p.fill_rounded_rect(trash, 10.0, ColorRgba::hex_rgb(0xFF453A, 0.28 * alpha));
+                p.draw_ios_trash(trash.x + 11.0, trash.y + 12.0, 11.0, ColorRgba::hex_rgb(0xFF8A80, alpha));
+
                 let clr = RectF::new(cap.right() - 36.0, strip_y + 2.0, 22.0, 24.0);
                 p.fill_rounded_rect(clr, 10.0, ColorRgba::new(1.0, 1.0, 1.0, 0.12 * alpha));
-                p.draw_text("\u{00D7}", clr, 12.0, true, 0, w_a);
+                p.draw_ios_close(clr.x + 11.0, clr.y + 12.0, 3.8, w_a);
             }
         }
 
@@ -341,15 +361,22 @@ pub fn island_hit_test(state: &DockState, px: f32, py: f32) -> IslandHit {
         if next_r.contains(px, py) {
             return IslandHit::MediaNext;
         }
+        let strip_y = cap.y + 72.0;
+        let clip_x = cap.x + 90.0;
+        if RectF::new(clip_x, strip_y + 2.0, 48.0, 24.0).contains(px, py) {
+            return IslandHit::OpenClipboard;
+        }
         if !state.file_shelf.is_empty() {
-            let strip_y = cap.y + 72.0;
+            if RectF::new(cap.right() - 60.0, strip_y + 2.0, 22.0, 24.0).contains(px, py) {
+                return IslandHit::TrashShelf;
+            }
             if RectF::new(cap.right() - 36.0, strip_y + 2.0, 22.0, 24.0).contains(px, py) {
                 return IslandHit::ClearShelf;
             }
-            let sx = cap.x + 90.0;
+            let sx = clip_x + 54.0;
             let shelf_w = (cap.right() - 14.0) - sx;
-            let count = state.file_shelf.len().min(3);
-            let item_w = ((shelf_w - 28.0) / count as f32).max(48.0);
+            let count = state.file_shelf.len().min(2);
+            let item_w = ((shelf_w - 50.0) / count as f32).max(46.0);
             for i in 0..count {
                 let fr = RectF::new(sx + i as f32 * (item_w + 4.0), strip_y + 2.0, item_w, 24.0);
                 if fr.contains(px, py) {

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use pane_core::{AppEntry, IconRgba, PinnedApp};
 use windows::core::{w, GUID, PCWSTR, PWSTR};
@@ -26,22 +27,30 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::icon::extract_app_icon_bgra;
 use crate::to_wide_null;
 
+/// Persistent HICON->BGRA cache keyed by app key / exe path.
+/// Caches both hits and misses so we never re-extract icons that were already queried.
 pub fn cached_icon(key: &str, hwnd_raw: isize, exe_path: &str) -> Option<Arc<IconRgba>> {
-    static ICON_CACHE: OnceLock<Mutex<HashMap<String, Arc<IconRgba>>>> = OnceLock::new();
+    static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<IconRgba>>>>> = OnceLock::new();
     let cache = ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache_key = if !exe_path.is_empty() && !key.starts_with("pwa::") {
+        format!("exe::{}", exe_path.to_ascii_lowercase())
+    } else {
+        key.to_string()
+    };
     if let Ok(guard) = cache.lock() {
-        if let Some(existing) = guard.get(key) {
-            return Some(Arc::clone(existing));
+        if let Some(existing) = guard.get(&cache_key) {
+            return existing.clone();
         }
     }
-    let extracted = extract_app_icon_bgra(hwnd_raw, exe_path)?;
+    let extracted = extract_app_icon_bgra(hwnd_raw, exe_path);
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 64 {
-            guard.clear();
+        if guard.len() > 256 {
+            // Evict only entries without icons first, never wipe the whole cache
+            guard.retain(|_, v| v.is_some());
         }
-        guard.insert(key.to_string(), Arc::clone(&extracted));
+        guard.insert(cache_key, extracted.clone());
     }
-    Some(extracted)
+    extracted
 }
 
 pub fn collect_dock_apps(
@@ -71,6 +80,7 @@ pub fn collect_dock_apps(
                 is_active: false,
                 icon,
                 badge: 0,
+                windows: Vec::new(),
             });
         }
     }
@@ -90,6 +100,7 @@ pub fn collect_dock_apps(
                 is_active: false,
                 icon,
                 badge: 0,
+                windows: Vec::new(),
             });
         }
     }
@@ -166,10 +177,18 @@ pub fn collect_dock_apps(
             exe_lower
         };
 
+        let win_label = if clean_title.is_empty() {
+            display_name.clone()
+        } else {
+            clean_title.to_string()
+        };
         if let Some(idx) = matched_idx {
             entries[idx].is_running = true;
             if entries[idx].hwnd == 0 || is_active {
                 entries[idx].hwnd = hwnd_raw;
+            }
+            if !entries[idx].windows.iter().any(|(h, _)| *h == hwnd_raw) {
+                entries[idx].windows.push((hwnd_raw, win_label));
             }
             entries[idx].badge = entries[idx].badge.max(badge);
             if entries[idx].icon.is_none() || is_pwa {
@@ -192,6 +211,7 @@ pub fn collect_dock_apps(
                 is_active,
                 icon,
                 badge,
+                windows: vec![(hwnd_raw, win_label)],
             });
         }
     }
@@ -202,6 +222,15 @@ pub fn collect_dock_apps(
 }
 
 fn enumerate_pinned_shortcuts() -> Vec<(String, PathBuf)> {
+    static PINNED_CACHE: OnceLock<Mutex<(Instant, Vec<(String, PathBuf)>)>> = OnceLock::new();
+    let cache = PINNED_CACHE.get_or_init(|| {
+        Mutex::new((Instant::now() - Duration::from_secs(60), Vec::new()))
+    });
+    if let Ok(guard) = cache.lock() {
+        if guard.0.elapsed() < Duration::from_secs(30) {
+            return guard.1.clone();
+        }
+    }
     let mut out = Vec::new();
     let Some(appdata) = std::env::var_os("APPDATA") else {
         return out;
@@ -224,6 +253,10 @@ fn enumerate_pinned_shortcuts() -> Vec<(String, PathBuf)> {
                 }
             }
         }
+    }
+    if let Ok(mut guard) = cache.lock() {
+        guard.0 = Instant::now();
+        guard.1 = out.clone();
     }
     out
 }
@@ -284,11 +317,18 @@ unsafe extern "system" fn enum_app_windows_proc(hwnd: HWND, lparam: LPARAM) -> B
 }
 
 pub fn query_process_exe_path(hwnd: HWND) -> Option<String> {
+    static PID_EXE_CACHE: OnceLock<Mutex<HashMap<u32, String>>> = OnceLock::new();
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == 0 {
             return None;
+        }
+        let cache = PID_EXE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some(existing) = guard.get(&pid) {
+                return Some(existing.clone());
+            }
         }
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 512];
@@ -296,7 +336,14 @@ pub fn query_process_exe_path(hwnd: HWND) -> Option<String> {
         let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size).is_ok();
         let _ = CloseHandle(handle);
         if ok && size > 0 {
-            Some(String::from_utf16_lossy(&buf[..size as usize]))
+            let path = String::from_utf16_lossy(&buf[..size as usize]);
+            if let Ok(mut guard) = cache.lock() {
+                if guard.len() > 256 {
+                    guard.clear();
+                }
+                guard.insert(pid, path.clone());
+            }
+            Some(path)
         } else {
             None
         }
@@ -455,4 +502,29 @@ fn parse_title_badge(title: &str) -> u32 {
         return 0;
     };
     rest[..end].trim().parse::<u32>().unwrap_or(0).min(99)
+}
+
+/// Brings a specific top-level window HWND to the foreground (restoring if minimized).
+pub fn focus_window_hwnd(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Gracefully closes a specific top-level window HWND via `WM_CLOSE`.
+pub fn close_window_hwnd(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
 }

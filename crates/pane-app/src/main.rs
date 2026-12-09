@@ -11,7 +11,7 @@ use pane_core::{
     PetSprite, PetStepInput, PinnedApp, PopoverKind, TaskbarMode, ThemeTokens, WidgetPlacement,
     WidgetScale,
 };
-use pane_render::{DCompSurface, GlassPipeline, GpuDevice};
+use pane_render::{DCompSurface, GpuDevice};
 use pane_ui::customizer_renderer::{
     city_page_count, customizer_hit_test, render_customizer, CustomizerHit, CITIES,
     CITIES_PER_PAGE, CUSTOMIZER_H, CUSTOMIZER_W,
@@ -21,7 +21,7 @@ use pane_ui::dock_renderer::render_dock;
 use pane_ui::island_renderer::{
     island_hit_test, render_island, IslandHit, ISLAND_WIN_H, ISLAND_WIN_W,
 };
-use pane_ui::pet_renderer::{pet_sprite_rect, pet_window_dip, render_pet};
+use pane_ui::pet_renderer::{pet_sprite_rect_in, pet_window_dip, pet_window_size, render_pet};
 use pane_ui::popover_renderer::{
     cp_control_at, list_control_at, popover_hit_test, popover_size, render_popover,
     start_hover_index, PopoverHit,
@@ -32,12 +32,22 @@ use pane_ui::preview_renderer::{
 };
 use pane_widgets::{
     find_widget_meta, BackgroundUpdate, WidgetEngine, WorkerCommand, WorkerHandle,
+    WM_APP_WORKER_UPDATE,
 };
-use pane_win32::apps::{activate_or_launch_app, close_app_window};
+use pane_win32::apps::{
+    activate_or_launch_app, close_app_window, close_window_hwnd, focus_window_hwnd,
+};
 use pane_win32::backdrop_capture::BackdropCapture;
+use pane_win32::clipboard::{
+    copy_files_to_clipboard, read_clipboard_entry, register_clipboard_listener,
+    unregister_clipboard_listener, write_clipboard_text, WM_CLIPBOARDUPDATE_MSG,
+};
 use pane_win32::dwm::{exclude_from_peek, DwmThumbnail, WindowTransition};
+use pane_win32::failsafe::install_failsafe_handlers;
 use pane_win32::fullscreen::is_fullscreen_active_on_monitor;
-use pane_win32::hotkey::{HotkeyManager, HOTKEY_ID_OPEN_PICKER, HOTKEY_ID_TOGGLE_DOCK};
+use pane_win32::hotkey::{
+    HotkeyManager, HOTKEY_ID_CLIPBOARD, HOTKEY_ID_OPEN_PICKER, HOTKEY_ID_TOGGLE_DOCK,
+};
 use pane_win32::monitor::{
     dpi_for_window, enable_per_monitor_dpi_v2, primary_monitor, MonitorMetrics,
 };
@@ -61,6 +71,8 @@ use pane_win32::tray::{
     PET_CMD_MUTE, PET_CMD_SIZE_LARGE, PET_CMD_SIZE_MINI, PET_CMD_SIZE_NORMAL, PET_CMD_SLEEP,
     PET_DROP_SHELF, PET_DROP_TRASH, WM_TRAY_CALLBACK,
 };
+use pane_win32::tray_overflow::{collect_tray_apps, focus_tray_app};
+use pane_win32::wallpaper::read_wallpaper_accent;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -83,7 +95,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG,
     SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS,
     WM_ACTIVATE, WM_CHAR, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_QUERYENDSESSION,
+    WM_RBUTTONUP, WM_TIMER,
     WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -92,10 +105,16 @@ const PANI_PNG: &[u8] = include_bytes!("../../../assets/pani.png");
 
 const TIMER_IDLE_POLL: usize = 1;
 const TIMER_ANIM_TICK: usize = 2;
+/// Active animation interval: 33ms (~30 FPS) for crisp springs & interaction.
+const ANIM_INTERVAL_ACTIVE_MS: u32 = 33;
+/// Relaxed animation interval: 50ms (20 FPS) for music visualizer / gentle Pani motion.
+const ANIM_INTERVAL_RELAXED_MS: u32 = 50;
+/// Idle maintenance interval: 1000ms (1 Hz) when dock is static, 160ms when auto-hide/hover pending.
+const IDLE_INTERVAL_RELAXED_MS: u32 = 1000;
+const IDLE_INTERVAL_AUTOHIDE_MS: u32 = 160;
 
 struct AppRuntime {
     gpu: GpuDevice,
-    glass: Option<GlassPipeline>,
     backdrop: BackdropCapture,
     dock_hwnd: HWND,
     dock_surface: DCompSurface,
@@ -110,6 +129,7 @@ struct AppRuntime {
     preview_surface: Option<DCompSurface>,
     preview_thumb: Option<DwmThumbnail>,
     preview_app_idx: Option<usize>,
+    preview_hover_pending: Option<(usize, Instant)>,
     preview_hovered: bool,
     preview_close_hovered: bool,
     transition_hwnd: HWND,
@@ -138,7 +158,11 @@ struct AppRuntime {
     pet_drag_vx: f32,
     pet_file_hover: bool,
     pet_last_tick: Instant,
-    pet_last_win_px: u32,
+    pet_last_win_size: (u32, u32),
+    pet_last_win_rect: (i32, i32, u32, u32),
+    pet_last_click: Option<Instant>,
+    hydration_last_reset: Instant,
+    hydration_active: bool,
     customizer_tab: u8,
     city_page: usize,
     taskbar_guard: TaskbarGuard,
@@ -149,11 +173,15 @@ struct AppRuntime {
     engine: WidgetEngine,
     monitor: MonitorMetrics,
     anim_timer_active: bool,
+    anim_timer_ms: u32,
+    idle_timer_ms: u32,
     mouse_tracked: bool,
     island_mouse_tracked: bool,
     dock_click_through: bool,
     edge_dwell_since: Option<Instant>,
     last_clock_sec: u32,
+    last_clock_min: u32,
+    last_taskbar_enforce: Instant,
     wm_taskbar_created: u32,
 }
 
@@ -175,6 +203,7 @@ fn main() {
             format!("Pane panic: {info}\n"),
         );
     }));
+    install_failsafe_handlers();
 
     unsafe {
         let _mutex = CreateMutexW(None, true, w!("Local\\PaneSingleInstance"));
@@ -364,7 +393,6 @@ fn main() {
         );
         return;
     };
-    let glass = GlassPipeline::new(&gpu).ok();
     let backdrop = BackdropCapture::new(&gpu.d3d_device);
     let dpi_f = monitor.dpi as f32;
     let mut dock_surface_opt = None;
@@ -413,6 +441,8 @@ fn main() {
     let mut hotkeys = HotkeyManager::new(dock_hwnd);
     hotkeys.register_shortcut(HOTKEY_ID_TOGGLE_DOCK, &config.hotkey_toggle_dock);
     hotkeys.register_shortcut(HOTKEY_ID_OPEN_PICKER, &config.hotkey_open_picker);
+    hotkeys.register_shortcut(HOTKEY_ID_CLIPBOARD, "Win+Shift+V");
+    register_clipboard_listener(dock_hwnd);
 
     let worker = WorkerHandle::spawn(
         dock_hwnd.0 as isize,
@@ -422,12 +452,15 @@ fn main() {
         config.unpinned_apps.clone(),
     );
     let engine = WidgetEngine::new(config.pomodoro_focus_mins);
-    let state = DockState::new(config);
+    let mut state = DockState::new(config);
+    state.wallpaper_accent = read_wallpaper_accent();
+    if let Some(clip) = read_clipboard_entry() {
+        state.clipboard_history.push(clip);
+    }
     let wm_taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
 
     let mut runtime = AppRuntime {
         gpu,
-        glass,
         backdrop,
         dock_hwnd,
         dock_surface,
@@ -442,6 +475,7 @@ fn main() {
         preview_surface: None,
         preview_thumb: None,
         preview_app_idx: None,
+        preview_hover_pending: None,
         preview_hovered: false,
         preview_close_hovered: false,
         transition_hwnd,
@@ -470,7 +504,11 @@ fn main() {
         pet_drag_vx: 0.0,
         pet_file_hover: false,
         pet_last_tick: Instant::now(),
-        pet_last_win_px: 0,
+        pet_last_win_size: (0, 0),
+        pet_last_win_rect: (i32::MIN, i32::MIN, 0, 0),
+        pet_last_click: None,
+        hydration_last_reset: Instant::now(),
+        hydration_active: false,
         customizer_tab: 0,
         city_page: 0,
         taskbar_guard,
@@ -481,11 +519,15 @@ fn main() {
         engine,
         monitor,
         anim_timer_active: false,
+        anim_timer_ms: 0,
+        idle_timer_ms: 0,
         mouse_tracked: false,
         island_mouse_tracked: false,
         dock_click_through: false,
         edge_dwell_since: None,
         last_clock_sec: 99,
+        last_clock_min: 99,
+        last_taskbar_enforce: Instant::now() - Duration::from_secs(10),
         wm_taskbar_created,
     };
 
@@ -493,16 +535,22 @@ fn main() {
     runtime.relayout_and_render();
     runtime.render_island_window();
     runtime.render_desktop_window();
-    runtime.update_pet_frame();
-    if runtime.state.config.pet.enabled && !runtime.state.config.pet.sleep {
+    let pet_active = runtime.update_pet_frame();
+    if pet_active {
         runtime.ensure_anim_timer(true);
     }
+    let init_idle_ms = if runtime.state.config.auto_hide {
+        IDLE_INTERVAL_AUTOHIDE_MS
+    } else {
+        IDLE_INTERVAL_RELAXED_MS
+    };
+    runtime.idle_timer_ms = init_idle_ms;
     unsafe {
         let _ = ShowWindow(dock_hwnd, SW_SHOWNOACTIVATE);
         if runtime.state.config.island_enabled {
             let _ = ShowWindow(island_hwnd, SW_SHOWNOACTIVATE);
         }
-        let _ = SetTimer(dock_hwnd, TIMER_IDLE_POLL, 120, None);
+        let _ = SetTimer(dock_hwnd, TIMER_IDLE_POLL, init_idle_ms, None);
     }
 
     APP.with(|cell| {
@@ -519,6 +567,7 @@ fn main() {
 
     APP.with(|cell| {
         if let Some(rt) = cell.borrow_mut().take() {
+            unregister_clipboard_listener(rt.dock_hwnd);
             let _ = rt.worker.cmd_tx.send(WorkerCommand::Shutdown);
             drop(rt);
         }
@@ -701,8 +750,20 @@ impl AppRuntime {
                 let _ = ShowWindow(self.pet_hwnd, SW_HIDE);
             }
             self.pet_surface = None;
-            self.pet_last_win_px = 0;
+            self.pet_last_win_size = (0, 0);
             return false;
+        }
+
+        // Check Hydration / Break Reminder interval (default 90 min)
+        let hyd_mins = self.state.config.pet.hydration_interval_mins;
+        if hyd_mins > 0
+            && !self.hydration_active
+            && self.hydration_last_reset.elapsed() >= Duration::from_secs(hyd_mins as u64 * 60)
+        {
+            self.hydration_active = true;
+            if !self.state.config.pet.mute_sound && !self.state.config.pet.sleep {
+                play_meow();
+            }
         }
 
         let now = Instant::now();
@@ -711,19 +772,20 @@ impl AppRuntime {
 
         let scale = self.monitor.scale_factor();
         let sprite_dip = self.state.config.pet.size.px();
-        let win_dip = pet_window_dip(sprite_dip);
-        let win_px = (win_dip * scale).round() as u32;
+        let (win_w_dip, win_h_dip) = pet_window_size(sprite_dip, self.hydration_active);
+        let win_w_px = (win_w_dip * scale).round() as u32;
+        let win_h_px = (win_h_dip * scale).round() as u32;
 
-        if self.pet_surface.is_none() || self.pet_last_win_px != win_px {
+        if self.pet_surface.is_none() || self.pet_last_win_size != (win_w_px, win_h_px) {
             self.pet_surface = DCompSurface::new(
                 &self.gpu,
                 self.pet_hwnd,
-                win_px,
-                win_px,
+                win_w_px,
+                win_h_px,
                 self.monitor.dpi as f32,
             )
             .ok();
-            self.pet_last_win_px = win_px;
+            self.pet_last_win_size = (win_w_px, win_h_px);
         }
 
         let tokens = ThemeTokens::resolve(self.state.config.theme, self.state.config.size);
@@ -836,6 +898,16 @@ impl AppRuntime {
             }
         }
 
+        // When hydration reminder is active, gently walk Pani toward bottom-center of screen
+        if self.hydration_active && !self.pet_dragging {
+            let cx = self.monitor.rect.left as f32 + self.monitor.width() as f32 * 0.5;
+            self.pet_anim.target_x = cx;
+            let dx = cx - self.pet_anim.x;
+            if dx.abs() > 4.0 {
+                self.pet_anim.x += dx.signum() * (55.0 * dt).min(dx.abs());
+            }
+        }
+
         // Detect external file drag hovering over Pani (LMB held while cursor enters Pani)
         self.pet_file_hover = if !self.pet_dragging {
             unsafe {
@@ -847,7 +919,7 @@ impl AppRuntime {
                     let _ = GetWindowRect(self.pet_hwnd, &mut rc);
                     let lx = (pt.x - rc.left) as f32 / scale;
                     let ly = (pt.y - rc.top) as f32 / scale;
-                    pet_sprite_rect(sprite_dip).contains(lx, ly)
+                    pet_sprite_rect_in(win_w_dip, win_h_dip, sprite_dip).contains(lx, ly)
                 } else {
                     false
                 }
@@ -856,10 +928,12 @@ impl AppRuntime {
             false
         };
 
+        let battery_low =
+            self.state.system.battery_percent < 20 && !self.state.system.battery_charging;
         let input = PetStepInput {
             dt,
             habitat: self.state.config.pet.habitat,
-            auto_walk: self.state.config.pet.auto_walk,
+            auto_walk: self.state.config.pet.auto_walk && !self.hydration_active,
             sleep: self.state.config.pet.sleep,
             music: self.state.media.playing,
             hover_head: self.pet_hover_head,
@@ -874,8 +948,11 @@ impl AppRuntime {
             walk_min_x,
             walk_max_x,
             sprite_dip,
-            win_dip,
+            win_dip: win_w_dip,
             drag_vx: self.pet_drag_vx,
+            battery_low,
+            battery_charging: self.state.system.battery_charging,
+            hydration_active: self.hydration_active,
         };
         self.pet_drag_vx *= 0.80;
 
@@ -894,18 +971,22 @@ impl AppRuntime {
         {
             self.state.config.pet.free_x = self.pet_anim.x;
         }
-        let wx = (self.pet_anim.x - win_px as f32 * 0.5).round() as i32;
-        let wy = (self.pet_anim.y - (win_dip - 7.0) * scale).round() as i32;
-        unsafe {
-            let _ = SetWindowPos(
-                self.pet_hwnd,
-                HWND_TOPMOST,
-                wx,
-                wy,
-                win_px as i32,
-                win_px as i32,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+        let wx = (self.pet_anim.x - win_w_px as f32 * 0.5).round() as i32;
+        let wy = (self.pet_anim.y - (win_h_dip - 7.0) * scale).round() as i32;
+        let next_rect = (wx, wy, win_w_px, win_h_px);
+        if next_rect != self.pet_last_win_rect {
+            self.pet_last_win_rect = next_rect;
+            unsafe {
+                let _ = SetWindowPos(
+                    self.pet_hwnd,
+                    HWND_TOPMOST,
+                    wx,
+                    wy,
+                    win_w_px as i32,
+                    win_h_px as i32,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
         }
 
         if let (Some(surf), Some(sprite)) = (&self.pet_surface, &self.pet_sprite) {
@@ -921,7 +1002,7 @@ impl AppRuntime {
             );
         }
 
-        !self.state.config.pet.sleep || self.pet_anim.is_animating(&input)
+        self.pet_anim.is_animating(&input)
     }
 
     fn handle_pet_command(&mut self, cmd: u32) {
@@ -974,19 +1055,62 @@ impl AppRuntime {
     }
 
     fn ensure_anim_timer(&mut self, enable: bool) {
-        if enable && !self.anim_timer_active {
-            // Reset clock ONLY when waking from idle so continuous WM_MOUSEMOVE never starves dt
-            self.state.animations.wake();
-            unsafe {
-                // 10ms hits every 15.6ms Windows tick (~64 FPS) instead of skipping every other tick (32 FPS)
-                let _ = SetTimer(self.dock_hwnd, TIMER_ANIM_TICK, 10, None);
+        if enable {
+            if !self.anim_timer_active {
+                // Reset clock ONLY when waking from idle so continuous WM_MOUSEMOVE never starves dt
+                self.state.animations.wake();
+                self.pet_last_tick = Instant::now();
             }
-            self.anim_timer_active = true;
-        } else if !enable && self.anim_timer_active {
+            if !self.anim_timer_active || self.anim_timer_ms != ANIM_INTERVAL_ACTIVE_MS {
+                unsafe {
+                    let _ = SetTimer(
+                        self.dock_hwnd,
+                        TIMER_ANIM_TICK,
+                        ANIM_INTERVAL_ACTIVE_MS,
+                        None,
+                    );
+                }
+                self.anim_timer_active = true;
+                self.anim_timer_ms = ANIM_INTERVAL_ACTIVE_MS;
+            }
+        } else if self.anim_timer_active {
             unsafe {
                 let _ = KillTimer(self.dock_hwnd, TIMER_ANIM_TICK);
             }
             self.anim_timer_active = false;
+            self.anim_timer_ms = 0;
+        }
+    }
+
+    fn set_anim_timer_relaxed(&mut self, relaxed: bool) {
+        if !self.anim_timer_active {
+            return;
+        }
+        let target_ms = if relaxed {
+            ANIM_INTERVAL_RELAXED_MS
+        } else {
+            ANIM_INTERVAL_ACTIVE_MS
+        };
+        if self.anim_timer_ms != target_ms {
+            unsafe {
+                let _ = SetTimer(self.dock_hwnd, TIMER_ANIM_TICK, target_ms, None);
+            }
+            self.anim_timer_ms = target_ms;
+        }
+    }
+
+    fn sync_idle_timer_rate(&mut self) {
+        let want_fast = self.state.config.auto_hide || self.preview_hover_pending.is_some();
+        let target_ms = if want_fast {
+            IDLE_INTERVAL_AUTOHIDE_MS
+        } else {
+            IDLE_INTERVAL_RELAXED_MS
+        };
+        if self.idle_timer_ms != target_ms {
+            self.idle_timer_ms = target_ms;
+            unsafe {
+                let _ = SetTimer(self.dock_hwnd, TIMER_IDLE_POLL, target_ms, None);
+            }
         }
     }
 
@@ -1072,10 +1196,13 @@ impl AppRuntime {
         }
     }
 
+    /// Event-driven handler invoked immediately on WM_APP_WORKER_UPDATE when the background
+    /// worker pushes fresh telemetry, media, apps, weather, or scan results.
     fn drain_worker_updates(&mut self) {
         let mut dock_changed = false;
         let mut pop_changed = false;
         let mut island_changed = false;
+        let mut desktop_changed = false;
 
         while let Ok(upd) = self.worker.update_rx.try_recv() {
             match upd {
@@ -1084,12 +1211,14 @@ impl AppRuntime {
                     dock_changed = true;
                     island_changed = true;
                     pop_changed = true;
+                    desktop_changed = true;
                 }
                 BackgroundUpdate::Media(m) => {
                     self.state.media = m;
                     self.state.media_updated = Instant::now();
                     dock_changed = true;
                     island_changed = true;
+                    desktop_changed = true;
                 }
                 BackgroundUpdate::Apps(a) => {
                     if !self.state.apps.is_empty() {
@@ -1116,6 +1245,7 @@ impl AppRuntime {
                     self.state.weather = w;
                     dock_changed = true;
                     pop_changed = true;
+                    desktop_changed = true;
                 }
                 BackgroundUpdate::StartIndex(idx) => {
                     self.state.start_index = idx;
@@ -1139,6 +1269,35 @@ impl AppRuntime {
                 }
             }
         }
+
+        if self.state.media.playing
+            && self.state.config.island_enabled
+            && !self.state.hidden_by_fullscreen
+        {
+            self.ensure_anim_timer(true);
+        }
+
+        if dock_changed && self.state.is_dock_visible() {
+            self.relayout_and_render();
+        }
+        if pop_changed && self.state.active_popover.is_some() {
+            self.render_popover_window();
+        }
+        if island_changed {
+            self.render_island_window();
+        }
+        if desktop_changed && self.desktop_cfg.any_visible() {
+            self.render_desktop_window();
+        }
+    }
+
+    /// Low-frequency idle maintenance (1 Hz normally; 160ms only when auto-hide/preview dwell active).
+    /// Performs ZERO repaints when nothing changed.
+    fn on_idle_maintenance(&mut self) {
+        let mut dock_changed = false;
+        let mut pop_changed = false;
+        let mut island_changed = false;
+        let mut desktop_changed = false;
 
         // Expire 3s power-confirm arming automatically
         if let Some((_, at)) = self.state.power_armed {
@@ -1164,39 +1323,58 @@ impl AppRuntime {
             }
         }
 
-        self.taskbar_guard.enforce_hidden();
-        self.evaluate_auto_hide();
-
-        // Update Liquid Glass refracted backdrop ONLY when pixels behind the dock actually change (0% idle CPU)
-        if self.state.is_dock_visible()
-            && self.state.animations.dock_slide.value < 0.98
-            && self.state.config.theme.uses_backdrop_shader()
-        {
-            let mut rc = RECT::default();
-            unsafe {
-                let _ = GetWindowRect(self.dock_hwnd, &mut rc);
-            }
-            if self.backdrop.capture_if_dirty(
-                &self.gpu.d3d_device,
-                &self.gpu.d3d_context,
-                rc,
-                false,
-            ) {
-                dock_changed = true;
-            }
+        // Enforce native taskbar hidden at most every 2s (uses FindWindowW/FindWindowExW, zero EnumWindows)
+        if self.last_taskbar_enforce.elapsed() >= Duration::from_secs(2) {
+            self.last_taskbar_enforce = Instant::now();
+            self.taskbar_guard.enforce_hidden();
         }
 
-        let sec = Local::now().second();
-        if sec != self.last_clock_sec {
-            self.last_clock_sec = sec;
+        self.evaluate_auto_hide();
+        self.sync_idle_timer_rate();
+
+        // Update Liquid Glass refracted backdrop ONLY when theme uses backdrop shader;
+        // release DXGI Desktop Duplication buffers immediately when not needed to save RAM.
+        if self.state.config.theme.uses_backdrop_shader() {
+            if self.state.is_dock_visible() && self.state.animations.dock_slide.value < 0.98 {
+                let mut rc = RECT::default();
+                unsafe {
+                    let _ = GetWindowRect(self.dock_hwnd, &mut rc);
+                }
+                if self.backdrop.capture_if_dirty(
+                    &self.gpu.d3d_device,
+                    &self.gpu.d3d_context,
+                    rc,
+                    false,
+                ) {
+                    dock_changed = true;
+                }
+            }
+        } else {
+            self.backdrop.release();
+        }
+
+        // Dock & Island only display HH:MM -> repaint ONLY when the minute changes (not every second!)
+        let now_local = Local::now();
+        let min = now_local.minute();
+        let sec = now_local.second();
+        if min != self.last_clock_min {
+            self.last_clock_min = min;
             if self.state.config.dock_widgets.iter().any(|w| w.id == "clock.calendar") {
                 dock_changed = true;
             }
             island_changed = true;
+            desktop_changed = true;
         }
-
-        if self.state.media.playing && self.state.config.island_enabled && !self.state.hidden_by_fullscreen {
-            self.ensure_anim_timer(true);
+        if sec != self.last_clock_sec {
+            self.last_clock_sec = sec;
+            // Only redraw desktop layer every second if a visible desktop clock shows seconds
+            if self.desktop_cfg.widgets.iter().any(|w| {
+                w.enabled
+                    && w.kind == DesktopWidgetKind::GiantClock
+                    && matches!(w.clock_style, ClockStyle::SplitModern | ClockStyle::AnalogGlass)
+            }) {
+                desktop_changed = true;
+            }
         }
 
         if dock_changed && self.state.is_dock_visible() {
@@ -1207,9 +1385,9 @@ impl AppRuntime {
         }
         if island_changed {
             self.render_island_window();
-            if self.desktop_cfg.any_visible() {
-                self.render_desktop_window();
-            }
+        }
+        if desktop_changed && self.desktop_cfg.any_visible() {
+            self.render_desktop_window();
         }
     }
 
@@ -1569,36 +1747,39 @@ impl AppRuntime {
             render_preview(&self.gpu, surf, &self.state, &app, false);
         }
 
-        let target = HWND(app.hwnd as *mut core::ffi::c_void);
-        if let Some(thumb) = DwmThumbnail::register(self.preview_hwnd, target) {
-            let vp_x = PREVIEW_VP_X * scale;
-            let vp_y = PREVIEW_VP_Y * scale;
-            let vp_w = PREVIEW_VP_W * scale;
-            let vp_h = PREVIEW_VP_H * scale;
-            let (tw, th) = thumb
-                .source_size()
-                .map(|(sw, sh)| {
-                    let ar = (sw as f32 / sh.max(1) as f32).clamp(0.4, 3.0);
-                    if vp_w / vp_h > ar {
-                        (vp_h * ar, vp_h)
-                    } else {
-                        (vp_w, vp_w / ar)
-                    }
-                })
-                .unwrap_or((vp_w, vp_h));
-            let dx = vp_x + (vp_w - tw) * 0.5;
-            let dy = vp_y + (vp_h - th) * 0.5;
-            thumb.update(
-                RECT {
-                    left: dx.round() as i32,
-                    top: dy.round() as i32,
-                    right: (dx + tw).round() as i32,
-                    bottom: (dy + th).round() as i32,
-                },
-                255,
-                false,
-            );
-            self.preview_thumb = Some(thumb);
+        // Only register live DWM thumbnail for single-window apps; multi-window apps show the clickable window list
+        if app.windows.len() <= 1 {
+            let target = HWND(app.hwnd as *mut core::ffi::c_void);
+            if let Some(thumb) = DwmThumbnail::register(self.preview_hwnd, target) {
+                let vp_x = PREVIEW_VP_X * scale;
+                let vp_y = PREVIEW_VP_Y * scale;
+                let vp_w = PREVIEW_VP_W * scale;
+                let vp_h = PREVIEW_VP_H * scale;
+                let (tw, th) = thumb
+                    .source_size()
+                    .map(|(sw, sh)| {
+                        let ar = (sw as f32 / sh.max(1) as f32).clamp(0.4, 3.0);
+                        if vp_w / vp_h > ar {
+                            (vp_h * ar, vp_h)
+                        } else {
+                            (vp_w, vp_w / ar)
+                        }
+                    })
+                    .unwrap_or((vp_w, vp_h));
+                let dx = vp_x + (vp_w - tw) * 0.5;
+                let dy = vp_y + (vp_h - th) * 0.5;
+                thumb.update(
+                    RECT {
+                        left: dx.round() as i32,
+                        top: dy.round() as i32,
+                        right: (dx + tw).round() as i32,
+                        bottom: (dy + th).round() as i32,
+                    },
+                    255,
+                    false,
+                );
+                self.preview_thumb = Some(thumb);
+            }
         }
     }
 
@@ -1756,11 +1937,31 @@ unsafe extern "system" fn dock_wnd_proc(
 
         let scale = (dpi_for_window(hwnd) as f32) / 96.0;
         match msg {
+            m if m == WM_APP_WORKER_UPDATE => {
+                rt.drain_worker_updates();
+                handled = true;
+            }
             WM_TIMER => {
                 if wparam.0 == TIMER_IDLE_POLL {
-                    rt.drain_worker_updates();
-                    if rt.update_pet_frame() {
-                        rt.ensure_anim_timer(true);
+                    rt.on_idle_maintenance();
+                    if let Some((pending_idx, since)) = rt.preview_hover_pending {
+                        if since.elapsed() >= Duration::from_millis(350) {
+                            rt.preview_hover_pending = None;
+                            rt.show_app_preview(pending_idx);
+                            rt.sync_idle_timer_rate();
+                        }
+                    }
+                    // Only step Pani during idle poll when auto-walk / hydration is enabled
+                    // (otherwise Pani stays at 0% CPU until hovered, dragged, clicked, or music plays)
+                    if rt.state.config.pet.enabled
+                        && !rt.anim_timer_active
+                        && (rt.state.config.pet.auto_walk
+                            || rt.hydration_active
+                            || rt.state.media.playing)
+                    {
+                        if rt.update_pet_frame() {
+                            rt.ensure_anim_timer(true);
+                        }
                     }
                 } else if wparam.0 == TIMER_ANIM_TICK {
                     let conn_anim = matches!(
@@ -1780,14 +1981,15 @@ unsafe extern "system" fn dock_wnd_proc(
                     }
                     if act.island {
                         rt.render_island_window();
-                        if rt.desktop_cfg.any_visible() && rt.state.media.playing {
-                            rt.render_desktop_window();
-                        }
                     }
                     if (act.popover || conn_anim) && rt.state.active_popover.is_some() {
                         rt.render_popover_window();
                     }
-                    let pet_active = rt.update_pet_frame();
+                    let pet_active = if rt.state.config.pet.enabled {
+                        rt.update_pet_frame()
+                    } else {
+                        false
+                    };
                     let mut tr_active = false;
                     let mut tr_done = false;
                     if let Some(tr) = rt.active_transition.as_mut() {
@@ -1801,10 +2003,21 @@ unsafe extern "system" fn dock_wnd_proc(
                         rt.finish_transition_overlay();
                     }
                     if !act.dock && !act.island && !act.popover && !tr_active && !pet_active {
+                        // Zero-CPU idle: stop animation timer completely!
                         rt.ensure_anim_timer(false);
                         if rt.dock_click_through && rt.state.animations.dock_slide.value >= 0.98 {
                             let _ = ShowWindow(rt.dock_hwnd, SW_HIDE);
                         }
+                    } else {
+                        // 30 FPS (33ms) during interactive springs/drag/hover;
+                        // 20 FPS (50ms) in relaxed mode (music visualizer / ambient Pani)
+                        let interactive = act.dock
+                            || act.popover
+                            || tr_active
+                            || rt.pet_dragging
+                            || rt.pet_hover_head
+                            || rt.pet_hover_body;
+                        rt.set_anim_timer_relaxed(!interactive);
                     }
                 }
                 handled = true;
@@ -1880,10 +2093,18 @@ unsafe extern "system" fn dock_wnd_proc(
                         };
                         rt.state.animations.set_hover(hov_idx);
                         if let HitTarget::AppIcon(app_idx) = hit {
-                            rt.show_app_preview(app_idx);
-                        } else if !rt.preview_hovered {
-                            rt.hide_app_preview();
+                            if rt.preview_app_idx.is_some() {
+                                rt.show_app_preview(app_idx);
+                            } else {
+                                rt.preview_hover_pending = Some((app_idx, Instant::now()));
+                            }
+                        } else {
+                            rt.preview_hover_pending = None;
+                            if !rt.preview_hovered {
+                                rt.hide_app_preview();
+                            }
                         }
+                        rt.sync_idle_timer_rate();
                         rt.state.hover_target = hit;
                         rt.ensure_anim_timer(true);
                     }
@@ -1919,6 +2140,16 @@ unsafe extern "system" fn dock_wnd_proc(
                     .layout
                     .hit_test(px, py, rt.state.edit_mode || rt.state.customizer_open);
                 match hit {
+                    HitTarget::TrayOverflow => {
+                        rt.state.tray_apps = collect_tray_apps(rt.dock_hwnd);
+                        let anchor = rt
+                            .state
+                            .layout
+                            .tray_overflow_btn
+                            .map(|r| r.x + r.w * 0.5)
+                            .unwrap_or(px);
+                        rt.open_popover(PopoverKind::TrayOverflow, anchor);
+                    }
                     HitTarget::ControlPanelButton => {
                         let anchor = rt
                             .state
@@ -2220,12 +2451,35 @@ unsafe extern "system" fn dock_wnd_proc(
                     } else {
                         rt.open_customizer();
                     }
+                } else if id == HOTKEY_ID_CLIPBOARD {
+                    if matches!(rt.state.active_popover, Some(PopoverKind::Clipboard)) {
+                        rt.close_popover();
+                    } else {
+                        let anchor = rt.state.layout.window_w * 0.5;
+                        rt.open_popover(PopoverKind::Clipboard, anchor);
+                    }
+                }
+                handled = true;
+            }
+            WM_CLIPBOARDUPDATE_MSG => {
+                if let Some(entry) = read_clipboard_entry() {
+                    rt.state.clipboard_history.retain(|x| x != &entry);
+                    rt.state.clipboard_history.insert(0, entry);
+                    rt.state.clipboard_history.truncate(20);
+                    if matches!(rt.state.active_popover, Some(PopoverKind::Clipboard)) {
+                        rt.render_popover_window();
+                    }
                 }
                 handled = true;
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 rt.relayout_and_render();
                 rt.render_island_window();
+                handled = true;
+            }
+            WM_QUERYENDSESSION => {
+                restore_taskbar_global();
+                custom_res = Some(LRESULT(1));
                 handled = true;
             }
             WM_ENDSESSION => {
@@ -2304,9 +2558,21 @@ unsafe extern "system" fn island_wnd_proc(
                     IslandHit::MediaNext => {
                         let _ = rt.worker.cmd_tx.send(WorkerCommand::SkipNext);
                     }
+                    IslandHit::OpenClipboard => {
+                        let anchor = rt.state.layout.window_w * 0.5;
+                        rt.open_popover(PopoverKind::Clipboard, anchor);
+                    }
                     IslandHit::ShelfFile(i) => {
-                        if let Some(p) = rt.state.file_shelf.get(i) {
-                            reveal_in_explorer(p);
+                        if let Some(p) = rt.state.file_shelf.get(i).cloned() {
+                            let _ = copy_files_to_clipboard(&[p.clone()]);
+                            reveal_in_explorer(&p);
+                        }
+                    }
+                    IslandHit::TrashShelf => {
+                        if !rt.state.file_shelf.is_empty() {
+                            let paths = std::mem::take(&mut rt.state.file_shelf);
+                            let _ = move_to_recycle_bin(&paths);
+                            rt.render_island_window();
                         }
                     }
                     IslandHit::ClearShelf => {
@@ -2553,6 +2819,44 @@ unsafe extern "system" fn customizer_wnd_proc(
                         if rt.update_pet_frame() {
                             rt.ensure_anim_timer(true);
                         }
+                        rt.render_customizer_window();
+                    }
+                    CustomizerHit::ApplyPreset(preset) => {
+                        preset.apply(&mut rt.state.config, &mut rt.desktop_cfg);
+                        let _ = rt.state.config.save_atomic();
+                        let _ = rt.desktop_cfg.save_atomic();
+                        rt.evaluate_auto_hide();
+                        rt.relayout_and_render();
+                        rt.render_island_window();
+                        rt.render_desktop_window();
+                        if rt.update_pet_frame() {
+                            rt.ensure_anim_timer(true);
+                        }
+                        rt.render_customizer_window();
+                    }
+                    CustomizerHit::ToggleAdaptiveTint => {
+                        rt.state.config.adaptive_wallpaper_tint =
+                            !rt.state.config.adaptive_wallpaper_tint;
+                        if rt.state.config.adaptive_wallpaper_tint {
+                            rt.state.wallpaper_accent = read_wallpaper_accent();
+                        }
+                        let _ = rt.state.config.save_atomic();
+                        rt.relayout_and_render();
+                        rt.render_island_window();
+                        let _ = rt.update_pet_frame();
+                        rt.render_customizer_window();
+                    }
+                    CustomizerHit::CycleHydrationInterval => {
+                        rt.state.config.pet.hydration_interval_mins =
+                            match rt.state.config.pet.hydration_interval_mins {
+                                0 => 45,
+                                45 => 90,
+                                90 => 120,
+                                _ => 0,
+                            };
+                        rt.hydration_last_reset = Instant::now();
+                        rt.hydration_active = false;
+                        let _ = rt.state.config.save_atomic();
                         rt.render_customizer_window();
                     }
                     CustomizerHit::None => {}
@@ -2869,6 +3173,41 @@ unsafe extern "system" fn popover_wnd_proc(
                             rt.close_popover();
                             launch_path("ms-screenclip:");
                         }
+                        PopoverHit::TrayFocusApp(i) => {
+                            if let Some(app) = rt.state.tray_apps.get(i).cloned() {
+                                rt.close_popover();
+                                focus_tray_app(app.hwnd, &app.exe_path);
+                            }
+                        }
+                        PopoverHit::TrayRefresh => {
+                            rt.state.tray_apps = collect_tray_apps(rt.dock_hwnd);
+                            rt.render_popover_window();
+                        }
+                        PopoverHit::TrayOpenSettings => {
+                            open_ms_settings("ms-settings:taskbar");
+                            rt.close_popover();
+                        }
+                        PopoverHit::ClipboardCopy(i) => {
+                            if let Some(txt) = rt.state.clipboard_history.get(i).cloned() {
+                                let _ = write_clipboard_text(&txt);
+                                rt.state.clipboard_copied_idx = Some((i, Instant::now()));
+                                rt.render_popover_window();
+                            }
+                        }
+                        PopoverHit::ClipboardClearAll => {
+                            rt.state.clipboard_history.clear();
+                            rt.state.clipboard_copied_idx = None;
+                            rt.render_popover_window();
+                        }
+                        PopoverHit::QuickNoteSave => {
+                            let body = rt.state.quick_note_input.trim().to_string();
+                            if !body.is_empty() {
+                                rt.state.config.note.body = body;
+                                let _ = rt.state.config.save_atomic();
+                                rt.render_desktop_window();
+                            }
+                            rt.close_popover();
+                        }
                         PopoverHit::CalendarPrevMonth => {
                             if let PopoverKind::Calendar { year, month } = kind {
                                 let (ny, nm) = if month == 1 { (year - 1, 12) } else { (year, month - 1) };
@@ -3046,6 +3385,28 @@ unsafe extern "system" fn popover_wnd_proc(
                                 rt.state.start_query.push(c);
                                 rt.state.start_selected = 0;
                                 rt.state.start_hovered = None;
+                                rt.render_popover_window();
+                            }
+                            _ => {}
+                        }
+                    } else if matches!(rt.state.active_popover, Some(PopoverKind::QuickNote)) {
+                        match ch {
+                            '\x1b' => rt.close_popover(),
+                            '\r' => {
+                                let body = rt.state.quick_note_input.trim().to_string();
+                                if !body.is_empty() {
+                                    rt.state.config.note.body = body;
+                                    let _ = rt.state.config.save_atomic();
+                                    rt.render_desktop_window();
+                                }
+                                rt.close_popover();
+                            }
+                            '\x08' => {
+                                rt.state.quick_note_input.pop();
+                                rt.render_popover_window();
+                            }
+                            c if !c.is_control() && rt.state.quick_note_input.chars().count() < 160 => {
+                                rt.state.quick_note_input.push(c);
                                 rt.render_popover_window();
                             }
                             _ => {}
@@ -3389,7 +3750,8 @@ unsafe extern "system" fn preview_wnd_proc(
                 }
                 let px = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
-                let close_hov = preview_hit_test(px, py) == PreviewHit::Close;
+                let app_ref = rt.preview_app_idx.and_then(|idx| rt.state.apps.get(idx));
+                let close_hov = preview_hit_test(app_ref, px, py) == PreviewHit::Close;
                 if close_hov != rt.preview_close_hovered {
                     rt.preview_close_hovered = close_hov;
                     if let (Some(idx), Some(surf)) = (rt.preview_app_idx, &rt.preview_surface) {
@@ -3420,7 +3782,8 @@ unsafe extern "system" fn preview_wnd_proc(
                 let px = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
                 if let Some(app_idx) = rt.preview_app_idx {
-                    match preview_hit_test(px, py) {
+                    let app_ref = rt.state.apps.get(app_idx);
+                    match preview_hit_test(app_ref, px, py) {
                         PreviewHit::Close => {
                             if let Some(app) = rt.state.apps.get(app_idx).cloned() {
                                 rt.hide_app_preview();
@@ -3428,6 +3791,14 @@ unsafe extern "system" fn preview_wnd_proc(
                                 rt.ensure_anim_timer(true);
                                 close_app_window(&app);
                             }
+                        }
+                        PreviewHit::FocusWindow(h) => {
+                            rt.hide_app_preview();
+                            focus_window_hwnd(h);
+                        }
+                        PreviewHit::CloseWindow(h) => {
+                            rt.hide_app_preview();
+                            close_window_hwnd(h);
                         }
                         PreviewHit::Body => {
                             rt.trigger_app_click(app_idx);
@@ -3577,11 +3948,12 @@ unsafe extern "system" fn pet_wnd_proc(
         };
         let scale = (dpi_for_window(hwnd) as f32) / 96.0;
         let sprite_dip = rt.state.config.pet.size.px();
-        let sr = pet_sprite_rect(sprite_dip);
+        let (win_w_dip, win_h_dip) = pet_window_size(sprite_dip, rt.hydration_active);
+        let sr = pet_sprite_rect_in(win_w_dip, win_h_dip, sprite_dip);
 
         match msg {
             WM_NCHITTEST => {
-                if rt.pet_dragging {
+                if rt.pet_dragging || rt.hydration_active {
                     custom_res = Some(LRESULT(HTCLIENT as isize));
                     handled = true;
                     return;
@@ -3677,9 +4049,26 @@ unsafe extern "system" fn pet_wnd_proc(
                             rt.render_customizer_window();
                         }
                     } else {
-                        rt.pet_anim.poke(pet_window_dip(sprite_dip), sprite_dip);
-                        if !rt.state.config.pet.mute_sound && !rt.state.config.pet.sleep {
-                            play_meow();
+                        if rt.hydration_active {
+                            rt.hydration_active = false;
+                            rt.hydration_last_reset = Instant::now();
+                        }
+                        let is_dbl = rt
+                            .pet_last_click
+                            .map(|t| t.elapsed() <= Duration::from_millis(380))
+                            .unwrap_or(false);
+                        rt.pet_last_click = Some(Instant::now());
+                        if is_dbl {
+                            rt.pet_last_click = None;
+                            rt.state.quick_note_input = rt.state.config.note.body.clone();
+                            let anchor = rt.state.layout.window_w * 0.5;
+                            rt.open_popover(PopoverKind::QuickNote, anchor);
+                            let _ = SetForegroundWindow(rt.popover_hwnd);
+                        } else {
+                            rt.pet_anim.poke(win_w_dip, sprite_dip);
+                            if !rt.state.config.pet.mute_sound && !rt.state.config.pet.sleep {
+                                play_meow();
+                            }
                         }
                     }
                     rt.ensure_anim_timer(true);

@@ -15,6 +15,8 @@ pub enum PreviewHit {
     None,
     Body,
     Close,
+    FocusWindow(isize),
+    CloseWindow(isize),
 }
 
 pub fn render_preview(
@@ -26,6 +28,7 @@ pub fn render_preview(
 ) {
     let tokens = ThemeTokens::resolve(state.config.theme, state.config.size);
     let white = ColorRgba::hex_rgb(0xFFFFFF, 0.96);
+    let muted = ColorRgba::hex_rgb(0xCBD5E1, 0.80);
 
     unsafe {
         surface.d2d_ctx.BeginDraw();
@@ -46,14 +49,14 @@ pub fn render_preview(
         p.fill_rounded_rect_vgrad(
             RectF::new(0.0, 0.0, PREVIEW_W, PREVIEW_H),
             16.0,
-            ColorRgba::new(0.11, 0.13, 0.17, 0.88),
-            ColorRgba::new(0.06, 0.07, 0.10, 0.92),
+            ColorRgba::new(0.08, 0.10, 0.14, 0.92),
+            ColorRgba::new(0.05, 0.06, 0.09, 0.95),
         );
         p.stroke_rounded_rect_vgrad(
             RectF::new(0.5, 0.5, PREVIEW_W - 1.0, PREVIEW_H - 1.0),
             16.0,
-            ColorRgba::new(1.0, 1.0, 1.0, 0.22),
-            ColorRgba::new(1.0, 1.0, 1.0, 0.05),
+            ColorRgba::new(1.0, 1.0, 1.0, 0.24),
+            ColorRgba::new(1.0, 1.0, 1.0, 0.06),
             0.85,
         );
 
@@ -62,14 +65,17 @@ pub fn render_preview(
         if let Some(icon) = &app.icon {
             p.draw_bitmap_rgba(icon_r, icon, 1.0);
         } else {
-            p.fill_rounded_rect(icon_r, 5.0, ColorRgba::hex_rgb(0x0A84FF, 0.85));
-            let ch = app.name.chars().next().unwrap_or('A').to_uppercase().to_string();
-            p.draw_text(&ch, icon_r, 9.5, true, 0, white);
+            p.draw_ios_app_fallback_icon(icon_r, &app.name, &app.exe_path);
         }
+        let header_title = if app.windows.len() > 1 {
+            format!("{} ({} windows)", app.name, app.windows.len())
+        } else {
+            app.name.clone()
+        };
         p.draw_text(
-            &app.name,
+            &header_title,
             RectF::new(34.0, 8.0, PREVIEW_W - 70.0, 20.0),
-            11.5,
+            11.0,
             true,
             -1,
             white,
@@ -86,26 +92,75 @@ pub fn render_preview(
                 ColorRgba::new(1.0, 1.0, 1.0, 0.12)
             },
         );
-        p.draw_text("\u{00D7}", close_r, 13.0, true, 0, white);
+        p.draw_ios_close(close_r.x + 10.0, close_r.y + 10.0, 3.6, white);
 
-        // Recessed viewport backdrop where DwmRegisterThumbnail composites live GPU video
-        let vp = RectF::new(PREVIEW_VP_X, PREVIEW_VP_Y, PREVIEW_VP_W, PREVIEW_VP_H);
-        p.fill_rounded_rect(vp, 9.0, ColorRgba::new(0.0, 0.0, 0.0, 0.36));
-        p.stroke_rounded_rect(
-            RectF::new(vp.x + 0.5, vp.y + 0.5, vp.w - 1.0, vp.h - 1.0),
-            9.0,
-            ColorRgba::new(1.0, 1.0, 1.0, 0.08),
-            0.75,
-        );
+        if app.windows.len() > 1 {
+            // Multi-window glass list: click title to focus, click small × to close that window
+            let mut y = 36.0;
+            for (idx, (_hwnd, title)) in app.windows.iter().take(4).enumerate() {
+                let row = RectF::new(10.0, y, PREVIEW_W - 20.0, 29.0);
+                p.fill_rounded_rect(
+                    row,
+                    8.0,
+                    if idx == 0 {
+                        ColorRgba::hex_rgb(0x0A84FF, 0.20)
+                    } else {
+                        ColorRgba::new(1.0, 1.0, 1.0, 0.07)
+                    },
+                );
+                p.stroke_rounded_rect(row, 8.0, ColorRgba::new(1.0, 1.0, 1.0, 0.10), 0.75);
+                p.draw_text_regular(
+                    title,
+                    RectF::new(row.x + 8.0, row.y, row.w - 34.0, row.h),
+                    10.2,
+                    -1,
+                    if idx == 0 { white } else { muted },
+                );
+                let xbtn = RectF::new(row.right() - 22.0, row.y + 5.5, 18.0, 18.0);
+                p.fill_circle(
+                    xbtn.x + 9.0,
+                    xbtn.y + 9.0,
+                    9.0,
+                    ColorRgba::new(1.0, 1.0, 1.0, 0.12),
+                );
+                p.draw_ios_close(xbtn.x + 9.0, xbtn.y + 9.0, 3.2, white);
+                y += 33.0;
+            }
+        } else {
+            // Single window: recessed viewport backdrop where DwmRegisterThumbnail composites live GPU video
+            let vp = RectF::new(PREVIEW_VP_X, PREVIEW_VP_Y, PREVIEW_VP_W, PREVIEW_VP_H);
+            p.fill_rounded_rect(vp, 9.0, ColorRgba::new(0.0, 0.0, 0.0, 0.36));
+            p.stroke_rounded_rect(
+                RectF::new(vp.x + 0.5, vp.y + 0.5, vp.w - 1.0, vp.h - 1.0),
+                9.0,
+                ColorRgba::new(1.0, 1.0, 1.0, 0.08),
+                0.75,
+            );
+        }
 
         let _ = surface.d2d_ctx.EndDraw(None, None);
     }
     surface.present(gpu);
 }
 
-pub fn preview_hit_test(px: f32, py: f32) -> PreviewHit {
+pub fn preview_hit_test(app: Option<&AppEntry>, px: f32, py: f32) -> PreviewHit {
     if RectF::new(PREVIEW_W - 30.0, 6.0, 24.0, 24.0).contains(px, py) {
         return PreviewHit::Close;
+    }
+    if let Some(a) = app {
+        if a.windows.len() > 1 {
+            let mut y = 36.0;
+            for &(hwnd, _) in a.windows.iter().take(4) {
+                let row = RectF::new(10.0, y, PREVIEW_W - 20.0, 29.0);
+                if row.contains(px, py) {
+                    if RectF::new(row.right() - 24.0, row.y + 3.0, 22.0, 22.0).contains(px, py) {
+                        return PreviewHit::CloseWindow(hwnd);
+                    }
+                    return PreviewHit::FocusWindow(hwnd);
+                }
+                y += 33.0;
+            }
+        }
     }
     if RectF::new(0.0, 0.0, PREVIEW_W, PREVIEW_H).contains(px, py) {
         return PreviewHit::Body;

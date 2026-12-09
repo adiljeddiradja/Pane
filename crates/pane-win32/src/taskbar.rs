@@ -7,7 +7,8 @@ use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetClassNameW, IsWindowVisible, ShowWindow, SW_HIDE, SW_SHOW,
+    EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, IsWindowVisible, ShowWindow, SW_HIDE,
+    SW_SHOW,
 };
 
 static TASKBAR_MODIFIED: AtomicBool = AtomicBool::new(false);
@@ -60,6 +61,7 @@ impl TaskbarGuard {
 
     /// Suppresses Windows 11 Explorer from re-showing the auto-hidden taskbar when the cursor
     /// touches the bottom edge, while preserving the 100% full-screen work area.
+    /// Uses direct FindWindowW / FindWindowExW class lookup (NEVER calls EnumWindows on the UI thread).
     pub fn enforce_hidden(&self) {
         if !matches!(
             self.current_mode,
@@ -73,7 +75,16 @@ impl TaskbarGuard {
                     let _ = ShowWindow(primary, SW_HIDE);
                 }
             }
-            let _ = EnumWindows(Some(hide_visible_secondary_taskbars), LPARAM(0));
+            let mut sec = HWND::default();
+            while let Ok(next) = FindWindowExW(HWND::default(), sec, w!("Shell_SecondaryTrayWnd"), None) {
+                if next.0.is_null() {
+                    break;
+                }
+                if IsWindowVisible(next).as_bool() {
+                    let _ = ShowWindow(next, SW_HIDE);
+                }
+                sec = next;
+            }
         }
     }
 }
@@ -133,20 +144,6 @@ fn set_taskbar_visibility(visible: bool) {
             LPARAM(if visible { 1 } else { 0 }),
         );
     }
-}
-
-unsafe extern "system" fn hide_visible_secondary_taskbars(hwnd: HWND, _lparam: LPARAM) -> BOOL {
-    if IsWindowVisible(hwnd).as_bool() {
-        let mut class_buf = [0u16; 64];
-        let len = GetClassNameW(hwnd, &mut class_buf);
-        if len > 0 {
-            let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
-            if class_name == "Shell_SecondaryTrayWnd" {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            }
-        }
-    }
-    BOOL(1)
 }
 
 unsafe extern "system" fn enum_secondary_taskbars(hwnd: HWND, lparam: LPARAM) -> BOOL {

@@ -58,6 +58,7 @@ pub enum HitTarget {
     MediaPrev,
     MediaPlayPause,
     MediaNext,
+    TrayOverflow,
     ControlPanelButton,
     CustomizeButton,
     SliderTrack { widget_index: usize, ratio_x_thousand: u16 },
@@ -103,6 +104,7 @@ pub struct DockLayout {
     pub media_prev: Option<RectF>,
     pub media_play: Option<RectF>,
     pub media_next: Option<RectF>,
+    pub tray_overflow_btn: Option<RectF>,
     pub control_panel_btn: Option<RectF>,
     pub customize_btn: Option<RectF>,
     /// Un-magnified icon centres: stable reference for the magnification gaussian
@@ -129,6 +131,7 @@ impl DockLayout {
         let gap = tokens.item_gap;
         let gear_w = 28.0;
         let cc_w = 28.0;
+        let tray_w = 24.0;
         let cc_gap = 6.0;
         let capped_apps = app_count.min(9);
         let n = widget_specs.len();
@@ -146,7 +149,7 @@ impl DockLayout {
             }
         }
 
-        let fixed = tokens.dock_padding_x * 2.0 + cc_w + cc_gap + gear_w + gap * n as f32;
+        let fixed = tokens.dock_padding_x * 2.0 + tray_w + cc_gap + cc_w + cc_gap + gear_w + gap * n as f32;
         let sum_pref: f32 = pref.iter().sum();
         let sum_min: f32 = minw.iter().sum();
         let safe_max = max_width.max(420.0);
@@ -218,6 +221,13 @@ impl DockLayout {
         }
 
         let gear_h = inner_h * 0.72;
+        let tray_overflow_btn = Some(RectF::new(
+            cursor_x,
+            y + (inner_h - gear_h) * 0.5,
+            tray_w,
+            gear_h,
+        ));
+        cursor_x += tray_w + cc_gap;
         let control_panel_btn = Some(RectF::new(
             cursor_x,
             y + (inner_h - gear_h) * 0.5,
@@ -241,6 +251,7 @@ impl DockLayout {
             media_prev,
             media_play,
             media_next,
+            tray_overflow_btn,
             control_panel_btn,
             customize_btn,
             base_centers: Vec::new(),
@@ -261,6 +272,7 @@ impl DockLayout {
         self.media_prev = self.media_prev.map(|r| r.shifted(dx));
         self.media_play = self.media_play.map(|r| r.shifted(dx));
         self.media_next = self.media_next.map(|r| r.shifted(dx));
+        self.tray_overflow_btn = self.tray_overflow_btn.map(|r| r.shifted(dx));
         self.control_panel_btn = self.control_panel_btn.map(|r| r.shifted(dx));
         self.customize_btn = self.customize_btn.map(|r| r.shifted(dx));
     }
@@ -294,6 +306,12 @@ impl DockLayout {
                 if slot.remove_badge.contains(px, py) {
                     return HitTarget::WidgetRemoveBadge(slot.index);
                 }
+            }
+        }
+
+        if let Some(tb) = self.tray_overflow_btn {
+            if tb.contains(px, py) {
+                return HitTarget::TrayOverflow;
             }
         }
 
